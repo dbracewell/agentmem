@@ -1,0 +1,91 @@
+# Predicate registry (ADR-0004).
+#
+# Each table is a canonical snake_case predicate with a cardinality:
+#   single: a subject has one value at a time, so a new value supersedes the old one.
+#   multi:  values accumulate and never conflict.
+# Predicates not listed here are "multi". When unsure, choose "multi": a wrong "single"
+# closes facts that are still true.
+#
+# Synonyms must mean the same thing in the same direction (never the inverse, e.g.
+# "authored_by" is not a synonym of "authored"). Case, spacing and punctuation variants
+# are handled by normalization and need no entry.
+
+# --- single -------------------------------------------------------------------
+
+[works_at]
+cardinality = "single"
+synonyms = ["works_for", "employed_by", "employed_at", "is_employed_by", "employer"]
+
+[job_title]
+cardinality = "single"
+synonyms = ["has_job_title"]
+
+[reports_to]
+cardinality = "single"
+synonyms = ["has_manager", "managed_by"]
+
+[lives_in]
+cardinality = "single"
+synonyms = ["resides_in", "residence", "lives_at"]
+
+[born_in]
+cardinality = "single"
+synonyms = ["birthplace", "place_of_birth", "was_born_in"]
+
+[born_on]
+cardinality = "single"
+synonyms = ["birth_date", "date_of_birth", "birthday", "was_born_on"]
+
+[married_to]
+cardinality = "single"
+synonyms = ["spouse", "has_spouse", "is_married_to"]
+
+[headquartered_in]
+cardinality = "single"
+synonyms = ["headquarters", "has_headquarters", "hq_in"]
+
+[status]
+cardinality = "single"
+synonyms = ["has_status", "current_status"]
+
+[version]
+cardinality = "single"
+synonyms = ["has_version", "current_version"]
+
+[due_date]
+cardinality = "single"
+synonyms = ["deadline", "due_on", "has_deadline"]
+
+# --- multi --------------------------------------------------------------------
+
+[authored]
+cardinality = "multi"
+synonyms = ["wrote", "has_written", "author_of", "is_author_of"]
+
+[member_of]
+cardinality = "multi"
+synonyms = ["belongs_to", "is_member_of"]
+
+[contributes_to]
+cardinality = "multi"
+synonyms = ["contributor_to", "contributed_to"]
+
+[knows]
+cardinality = "multi"
+synonyms = ["acquainted_with"]
+
+[uses]
+cardinality = "multi"
+synonyms = ["utilizes", "makes_use_of"]
+
+[depends_on]
+cardinality = "multi"
+synonyms = ["has_dependency", "relies_on"]
+
+[located_in]
+cardinality = "multi"
+synonyms = ["is_located_in"]
+
+[owns]
+cardinality = "multi"
+synonyms = ["owner_of", "is_owner_of"]
