@@ -1,0 +1,122 @@
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from agentmem import models
+
+NAIVE = datetime(2025, 1, 1)
+AWARE = datetime(2025, 1, 1, tzinfo=UTC)
+
+ALL_MODELS = [
+    value
+    for value in vars(models).values()
+    if isinstance(value, type) and issubclass(value, models.Model) and value is not models.Model
+]
+
+
+def datetime_fields():
+    for model in ALL_MODELS:
+        for name, field in model.model_fields.items():
+            if "datetime" in str(field).lower():
+                yield pytest.param(model, name, id=f"{model.__name__}.{name}")
+
+
+@pytest.mark.parametrize(("model", "name"), list(datetime_fields()))
+def test_every_datetime_field_rejects_naive_values(model: type[BaseModel], name: str):
+    for value in (NAIVE, "2025-01-01T00:00:00"):
+        with pytest.raises(ValidationError) as caught:
+            model.model_validate({name: value})
+        errors = {error["loc"]: error["type"] for error in caught.value.errors()}
+        assert errors[(name,)] == "timezone_aware"
+
+
+def test_datetime_fields_were_discovered():
+    found = {param.id for param in datetime_fields()}
+    assert {"Claim.valid_from", "Claim.valid_to", "Document.mtime", "ClaimView.tx_to"} <= found
+    assert len(found) >= 25
+
+
+def make_claim(**changes):
+    fields = {
+        "subject_id": "ent_a",
+        "predicate": "lives_in",
+        "object_literal": "Paris",
+        "object_norm": "paris",
+        "valid_from": AWARE,
+        "tx_from": AWARE,
+        "confidence": 0.8,
+    }
+    return models.Claim(**(fields | changes))
+
+
+def test_datetimes_are_converted_to_utc():
+    local = datetime(2025, 1, 1, 2, tzinfo=timezone(timedelta(hours=2)))
+    claim = make_claim(valid_from=local)
+    assert claim.valid_from == AWARE
+    assert claim.valid_from.utcoffset() == timedelta(0)
+
+
+def test_assignment_is_validated():
+    claim = make_claim()
+    with pytest.raises(ValidationError):
+        claim.valid_to = NAIVE
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"object_literal": None},
+        {"confidence": 1.1},
+        {"ref_count": -1},
+        {"valid_to": AWARE - timedelta(days=1)},
+        {"tx_to": AWARE - timedelta(days=1)},
+        {"status": "gone"},
+        {"unknown": 1},
+    ],
+)
+def test_invalid_claims_are_rejected(changes):
+    with pytest.raises(ValidationError):
+        make_claim(**changes)
+
+
+def test_claim_defaults_and_ids():
+    claim = make_claim()
+    assert claim.claim_id.startswith("clm_")
+    assert claim.version_id.startswith("ver_")
+    assert claim.status == "active"
+    assert claim.ref_count == 1
+
+
+def test_entity_is_its_own_canonical_unless_merged():
+    fields = {"name": "A", "norm_name": "a", "type": "person"}
+    fields |= {"created_at": AWARE, "updated_at": AWARE}
+    entity = models.Entity(**fields)
+    assert entity.canonical_id == entity.entity_id
+    assert models.Entity(canonical_id="ent_other", **fields).canonical_id == "ent_other"
+    entity.name = "B"
+    assert entity.canonical_id == entity.entity_id
+
+
+def test_chunk_can_be_built_before_it_is_stored():
+    chunk = models.Chunk(ord=0, text="hi", text_hash="h", start_offset=0, end_offset=2)
+    assert chunk.doc_id is None
+    assert chunk.tx_from is None
+
+
+def test_search_result_round_trips_through_json():
+    view = models.ClaimView(
+        claim_id="clm_1",
+        version_id="ver_1",
+        subject_id="ent_1",
+        subject="Ada",
+        predicate="lives_in",
+        object="Paris",
+        valid_from=AWARE,
+        tx_from=AWARE,
+        status="active",
+        confidence=1,
+        provenance=[models.ProvenanceView(path="a.md", chunk_id="chk_1")],
+    )
+    result = models.SearchResult(query_type="factual", claims=[view])
+    assert models.SearchResult.model_validate_json(result.model_dump_json()) == result
