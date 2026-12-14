@@ -245,8 +245,11 @@ def _merge(base: Mapping[str, Any], top: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _drop_none(data: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        key: _drop_none(value) if isinstance(value, Mapping) else value
-        for key, value in data.items()
-        if value is not None
-    }
+    """Remove ``None`` values, and any table that only held ``None`` values."""
+    kept: dict[str, Any] = {}
+    for key, value in data.items():
+        if isinstance(value, Mapping) and value:
+            value = _drop_none(value) or None
+        if value is not None:
+            kept[key] = value
+    return kept
