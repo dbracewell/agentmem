@@ -10,7 +10,7 @@ class LLMError(Exception):
 
 
 class LLMReplyError(LLMError):
-    """The model answered, but its reply is not the JSON object that was asked for."""
+    """The model answered, but its text is not the JSON object that was asked for."""
 
 
 @runtime_checkable
