@@ -118,3 +118,171 @@ def test_close_closes_a_shared_client_once():
     large = Closable()
     ModelRouter(TieringMode.FRONTIER_ONLY, large=large).close()
     assert large.closed == 1
+
+
+def test_each_class_applies_its_own_request_config_and_env():
+    seen = {}
+
+    def handler(request):
+        seen[request.url.path] = (
+            json.loads(request.content),
+            request.headers.get("authorization"),
+            request.extensions["timeout"]["read"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    models = {
+        "extraction": {
+            "model": "small-ext",
+            "base_url": "http://localhost:1/ext",
+            "temperature": 0.1,
+            "max_tokens": 111,
+            "timeout_seconds": 11,
+            "api_key": "sk-ext",
+        },
+        "gardener": {
+            "model": "small-gar",
+            "base_url": "http://localhost:1/gar",
+            "temperature": 0.2,
+            "max_tokens": 222,
+            "timeout_seconds": 22,
+            "api_key_env": "GAR_KEY",
+        },
+        "synthesis": {
+            "model": "small-syn",
+            "base_url": "http://localhost:1/syn",
+            "temperature": 0.3,
+            "max_tokens": 333,
+            "timeout_seconds": 33,
+        },
+    }
+    with ModelRouter.from_settings(
+        settings_for("all-small", models),
+        env={"GAR_KEY": "sk-gar"},
+        transport=httpx.MockTransport(handler),
+    ) as router:
+        for task in TaskClass:
+            router.client(task).complete("hi")
+
+    assert seen["/ext/chat/completions"] == (
+        {
+            "model": "small-ext",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 111,
+            "temperature": 0.1,
+        },
+        "Bearer sk-ext",
+        11,
+    )
+    assert seen["/gar/chat/completions"] == (
+        {
+            "model": "small-gar",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 222,
+            "temperature": 0.2,
+        },
+        "Bearer sk-gar",
+        22,
+    )
+    assert seen["/syn/chat/completions"] == (
+        {
+            "model": "small-syn",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 333,
+            "temperature": 0.3,
+        },
+        None,
+        33,
+    )
+
+
+def test_default_settings_build_all_small_router_without_frontier():
+    settings = load_settings(env={})
+    with ModelRouter.from_settings(settings, env={}) as router:
+        assert router.mode is TieringMode.ALL_SMALL
+        assert router.model_ids() == {
+            "extraction": "qwen2.5-7b-instruct",
+            "gardener": "qwen2.5-7b-instruct",
+            "synthesis": "qwen2.5-7b-instruct",
+        }
+        clients = [router.client(task) for task in TaskClass]
+        assert len({id(client) for client in clients}) == 3
+
+
+def test_tiered_ignores_broken_or_missing_small_synthesis_model():
+    models = MODELS | {"synthesis": {"base_url": "not a url"}}
+    with ModelRouter.from_settings(settings_for("tiered", models), env={}) as router:
+        assert router.model_ids() == EXPECTED[TieringMode.TIERED]
+
+    ext = ScriptedLLM("e", model_id="small-extraction")
+    gar = ScriptedLLM("g", model_id="small-gardener")
+    large = ScriptedLLM("s", model_id="large")
+    with ModelRouter(
+        TieringMode.TIERED,
+        small={TaskClass.EXTRACTION: ext, TaskClass.GARDENER: gar},
+        large=large,
+    ) as router:
+        assert router.client(TaskClass.EXTRACTION).complete("p1") == "e"
+        assert router.client(TaskClass.GARDENER).complete("p2") == "g"
+        assert router.client(TaskClass.SYNTHESIS).complete("p3") == "s"
+    assert ext.prompts == ["p1"]
+    assert gar.prompts == ["p2"]
+    assert large.prompts == ["p3"]
+
+
+def test_minimal_clients_per_mode_and_scripted_json_with_context_manager():
+    ext = ScriptedLLM({"ok": 1}, model_id="small-e")
+    gar = ScriptedLLM({"ok": 2}, model_id="small-g")
+    syn = ScriptedLLM({"ok": 3}, model_id="small-s")
+    small_map = {"extraction": ext, "gardener": gar, "synthesis": syn}
+    schema = {"type": "object", "properties": {"ok": {"type": "integer"}}}
+
+    with ModelRouter("all-small", small=small_map) as router:
+        small_map.clear()
+        assert router.client("extraction").complete_json("p1", schema) == {"ok": 1}
+        assert router.client("gardener").complete_json("p2", schema) == {"ok": 2}
+        assert router.client("synthesis").complete_json("p3", schema) == {"ok": 3}
+
+    large = ScriptedLLM("a", "b", "c", model_id="large")
+    with ModelRouter("frontier-only", large=large) as router:
+        assert router.client(TaskClass.EXTRACTION) is large
+        assert router.client(TaskClass.GARDENER) is large
+        assert router.client(TaskClass.SYNTHESIS) is large
+        with pytest.raises(ValueError):
+            router.client("unknown")
+
+
+def test_tiered_missing_required_small_client_and_frontier_only_bad_frontier():
+    with pytest.raises(ConfigError, match=r"'tiered'.*\[models\.extraction\]"):
+        ModelRouter(
+            TieringMode.TIERED,
+            small={TaskClass.GARDENER: ScriptedLLM()},
+            large=ScriptedLLM(),
+        )
+
+    models = MODELS | {"frontier": {"base_url": "not a url"}}
+    with pytest.raises(ConfigError, match=r"models\.frontier: "):
+        ModelRouter.from_settings(settings_for("frontier-only", models), env={})
+
+
+def test_from_settings_closes_built_clients_and_redacts_secrets_on_error(monkeypatch):
+    import traceback
+
+    from agentmem.llm.openai_compat import OpenAICompatibleClient
+
+    closed = []
+    real_close = OpenAICompatibleClient.close
+
+    def track_close(self):
+        closed.append(self.model_id)
+        real_close(self)
+
+    monkeypatch.setattr(OpenAICompatibleClient, "close", track_close)
+
+    secret = "sk-TOP-SECRET-999"
+    models = MODELS | {"frontier": {"model": "large", "api_key": f"{secret}\nX-Evil: 1"}}
+    with pytest.raises(ConfigError, match=r"models\.frontier: ") as caught:
+        ModelRouter.from_settings(settings_for("tiered", models), env={})
+
+    assert closed == ["small-extraction", "small-gardener"]
+    assert secret not in "".join(traceback.format_exception(caught.value))
