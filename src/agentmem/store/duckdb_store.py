@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Self
 
 import duckdb
+import numpy as np
 
 from agentmem.clock import Clock, SystemClock
 from agentmem.config import EmbeddingSettings, RunManifest
@@ -32,7 +33,14 @@ from agentmem.models import (
     Source,
 )
 from agentmem.names import normalize_name
-from agentmem.store.base import ClaimKey, DocumentWrite, EmbeddingMismatchError, StoreError
+from agentmem.store.base import (
+    ChunkHit,
+    ClaimKey,
+    DocumentWrite,
+    EmbeddingMismatchError,
+    EntityHit,
+    StoreError,
+)
 from agentmem.store.migrate import Migration, has_table, migrate
 
 MEMORY = ":memory:"
@@ -670,6 +678,69 @@ class DuckDBStore:
     def _require_claim(self, claim_id: str) -> None:
         if not self._rows("SELECT 1 FROM claims WHERE claim_id = ? LIMIT 1", [claim_id]):
             raise StoreError(f"unknown claim: {claim_id}")
+
+    # --- vector search -------------------------------------------------------
+
+    def search_chunks(
+        self, vec: Sequence[float], k: int, *, include_history: bool = False
+    ) -> list[ChunkHit]:
+        query = self._query_vector(vec)
+        if query is None:
+            return []
+        sql = (
+            "SELECT * FROM (SELECT *, "
+            f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
+            "FROM chunks WHERE embedding IS NOT NULL AND (? OR tx_to IS NULL)) "
+            "WHERE NOT isnan(score) ORDER BY score DESC, chunk_id"
+        )
+        hits = []
+        for row in self._rows(*_limited(sql, [query, include_history], k)):
+            score = row.pop("score")
+            row["embedding"] = list(row["embedding"])
+            hits.append(ChunkHit(Chunk.model_validate(row), score))
+        return hits
+
+    def search_entities(self, vec: Sequence[float], k: int) -> list[EntityHit]:
+        query = self._query_vector(vec)
+        if query is None:
+            return []
+        sql = (
+            "SELECT c.*, best.score FROM ("
+            "SELECT canonical_id, max(score) AS score FROM (SELECT canonical_id, "
+            f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
+            "FROM entities WHERE embedding IS NOT NULL) "
+            "WHERE NOT isnan(score) GROUP BY canonical_id"
+            ") best JOIN entities c ON c.entity_id = best.canonical_id "
+            "ORDER BY best.score DESC, c.entity_id"
+        )
+        hits = []
+        for row in self._rows(*_limited(sql, [query], k)):
+            score = row.pop("score")
+            # The canonical entity may have none: a merged member can be what matched.
+            if row["embedding"] is not None:
+                row["embedding"] = list(row["embedding"])
+            hits.append(EntityHit(Entity.model_validate(row), score))
+        return hits
+
+    def _query_vector(self, vec: Sequence[float]) -> list[float] | None:
+        """``vec`` checked and scaled to unit length, or ``None`` if it is all zeros."""
+        try:
+            array = np.asarray(vec, dtype=np.float64)
+        except (TypeError, ValueError) as error:
+            raise StoreError(f"the query vector must be a sequence of numbers: {error}") from error
+        if array.shape != (self.embed_dim,):
+            raise StoreError(
+                f"the query vector has shape {array.shape}, expected ({self.embed_dim},): "
+                f"the database holds {self.embed_dim}-dimensional {self.embed_model_id!r} vectors"
+            )
+        if not np.isfinite(array).all():
+            raise StoreError("the query vector must contain only finite values")
+        largest = np.abs(array).max()
+        if largest == 0:
+            return None
+        # Divided by the largest value first, so that the norm cannot overflow or underflow.
+        array = array / largest
+        return (array / np.linalg.norm(array)).tolist()
 
     # --- logs and runs -------------------------------------------------------
 
