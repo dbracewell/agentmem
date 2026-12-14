@@ -48,6 +48,20 @@ class ClaimKey(NamedTuple):
     predicate: str
 
 
+class ChunkHit(NamedTuple):
+    """A chunk found by vector search; ``score`` is its cosine similarity to the query."""
+
+    chunk: Chunk
+    score: float
+
+
+class EntityHit(NamedTuple):
+    """A canonical entity found by vector search; ``score`` is that of its closest member."""
+
+    entity: Entity
+    score: float
+
+
 class Store(Protocol):
     """The only persistence API. Writes are safe to call from several threads."""
 
@@ -220,6 +234,27 @@ class Store(Protocol):
 
     def get_claim_links(self, claim_id: str, *, kind: LinkKind | None = None) -> list[ClaimLink]:
         """Links from or to ``claim_id``."""
+        ...
+
+    # --- vector search -------------------------------------------------------
+    # A query vector needs the store's embedding dimension and finite values, or ``StoreError``
+    # is raised. A zero vector is similar to nothing, so it finds nothing, and rows without a
+    # usable embedding are never returned. A negative ``k`` raises ``ValueError``.
+
+    def search_chunks(
+        self, vec: Sequence[float], k: int, *, include_history: bool = False
+    ) -> list[ChunkHit]:
+        """The ``k`` chunks most similar to ``vec``, best first.
+
+        Only current chunks (``tx_to`` is ``None``) unless ``include_history``.
+        """
+        ...
+
+    def search_entities(self, vec: Sequence[float], k: int) -> list[EntityHit]:
+        """The ``k`` canonical entities most similar to ``vec``, best first.
+
+        Each appears once, scored by the closest embedding among the entities merged with it.
+        """
         ...
 
     # --- logs and runs -------------------------------------------------------
