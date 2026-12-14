@@ -1,0 +1,67 @@
+# AgentMem example configuration. Copy to ./agentmem.toml and edit.
+# Every value shown is the default, except `sources` (empty by default).
+# Any key can also be set from the environment, e.g. AGENTMEM_RESOLVER__LEXICAL_THRESHOLD=0.9
+
+db_path = ".agentmem/memory.duckdb"
+seed = 0
+max_observation_chars = 20000
+
+[[sources]]
+path = "~/notes"
+kind = "markdown"          # markdown | pdf | code | text; omit for every supported type
+
+[embedding]
+provider = "fastembed"     # or "hashing"
+model = "BAAI/bge-small-en-v1.5"
+dim = 384
+
+[models.extraction]
+base_url = "http://localhost:8080/v1"
+model = "qwen2.5-7b-instruct"
+timeout_seconds = 60
+max_tokens = 1024
+temperature = 0.0
+# api_key_env = "MY_MODEL_API_KEY"   # environment variable holding the key, if one is needed
+
+[models.gardener]
+base_url = "http://localhost:8080/v1"
+model = "qwen2.5-7b-instruct"
+
+[models.synthesis]
+base_url = "http://localhost:8080/v1"
+model = "qwen2.5-7b-instruct"
+
+# The large model, needed only when ablation.tiering_mode is "tiered" or "frontier-only".
+# [models.frontier]
+# base_url = "http://localhost:8081/v1"
+# model = "qwen2.5-32b-instruct"
+
+[ingest]
+max_file_bytes = 10000000
+chunk_max_chars = 1500
+chunk_overlap_chars = 200
+debounce_seconds = 1.0
+
+[extraction]
+max_retries = 2
+
+[resolver]
+lexical_threshold = 0.85
+vector_threshold = 0.88
+
+[gardener]
+interval_seconds = 300
+idle_seconds = 30
+batch_size = 200
+dedup_threshold = 0.9
+review_margin = 0.1
+
+[decay]
+enabled = false
+half_life_days = 90
+archive_below = 0.15
+
+[ablation]
+disable_gardener = false
+overwrite_only = false
+tiering_mode = "all-small" # all-small | tiered | frontier-only

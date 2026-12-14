@@ -1,0 +1,295 @@
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from agentmem.config import (
+    ConfigError,
+    RunManifest,
+    Settings,
+    TieringMode,
+    load_settings,
+)
+from agentmem.models import SourceKind
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "agentmem.example.toml"
+
+
+@pytest.fixture(autouse=True)
+def empty_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+def write(tmp_path, text):
+    path = tmp_path / "agentmem.toml"
+    path.write_text(text)
+    return path
+
+
+def test_defaults_match_the_architecture():
+    settings = load_settings(env={})
+    assert settings.db_path == Path(".agentmem/memory.duckdb")
+    assert settings.sources == []
+    assert settings.embedding.model == "BAAI/bge-small-en-v1.5"
+    assert settings.models.synthesis.base_url == "http://localhost:8080/v1"
+    assert settings.models.frontier is None
+    assert settings.resolver.vector_threshold == 0.88
+    assert settings.gardener.interval_seconds == 300
+    assert settings.decay.enabled is False
+    assert settings.ablation.tiering_mode is TieringMode.ALL_SMALL
+
+
+def test_precedence_is_overrides_env_file_defaults(tmp_path):
+    path = write(tmp_path, "[gardener]\ninterval_seconds = 1\nidle_seconds = 2\nbatch_size = 3\n")
+    settings = load_settings(
+        path,
+        env={"AGENTMEM_GARDENER__IDLE_SECONDS": "20", "AGENTMEM_GARDENER__BATCH_SIZE": "30"},
+        overrides={"gardener": {"batch_size": 300}},
+    )
+    assert settings.gardener.interval_seconds == 1
+    assert settings.gardener.idle_seconds == 20
+    assert settings.gardener.batch_size == 300
+    assert settings.gardener.dedup_threshold == 0.9
+
+
+def test_none_overrides_are_ignored(tmp_path):
+    write(tmp_path, 'db_path = "file.duckdb"\n')
+    overrides = {"db_path": None, "ablation": {"tiering_mode": None}}
+    settings = load_settings(env={}, overrides=overrides)
+    assert settings.db_path == Path("file.duckdb")
+
+
+def test_nested_none_overrides_do_not_materialize_optional_section():
+    overrides = {"models": {"frontier": {"model": None}}}
+    settings = load_settings(env={}, overrides=overrides)
+    assert settings.models.frontier is None
+
+
+def test_nested_none_overrides_do_not_hide_invalid_file_section(tmp_path):
+    path = write(tmp_path, 'ablation = "invalid"\n')
+    with pytest.raises(ConfigError, match=r"(?m)^  ablation: "):
+        load_settings(path, env={}, overrides={"ablation": {"tiering_mode": None}})
+
+
+def test_precedence_for_lists_and_top_level_keys(tmp_path):
+    path = write(tmp_path, 'seed = 1\n[[sources]]\npath = "/from-file"\n')
+    from_env = load_settings(
+        path,
+        env={"AGENTMEM_SEED": "2", "AGENTMEM_SOURCES": '[{"path": "/from-env"}]'},
+    )
+    assert from_env.seed == 2
+    assert [src.path for src in from_env.sources] == [Path("/from-env")]
+
+    from_override = load_settings(
+        path,
+        env={"AGENTMEM_SEED": "2", "AGENTMEM_SOURCES": '[{"path": "/from-env"}]'},
+        overrides={"seed": 3, "sources": [{"path": "/from-override"}]},
+    )
+    assert from_override.seed == 3
+    assert [src.path for src in from_override.sources] == [Path("/from-override")]
+
+
+def test_environment_is_read_by_default(monkeypatch):
+    monkeypatch.setenv("AGENTMEM_ABLATION__DISABLE_GARDENER", "true")
+    assert load_settings().ablation.disable_gardener is True
+
+
+def test_environment_accepts_json_and_nested_keys():
+    env = {
+        "AGENTMEM_SOURCES": '[{"path": "~/docs", "kind": "pdf"}]',
+        "AGENTMEM_MODELS__FRONTIER__MODEL": "big",
+        "UNRELATED": "{",
+    }
+    settings = load_settings(env=env)
+    assert settings.sources[0].path == Path.home() / "docs"
+    assert settings.sources[0].kind is SourceKind.PDF
+    assert settings.models.frontier.model == "big"
+
+
+@pytest.mark.parametrize(
+    ("toml", "key"),
+    [
+        ("colour = 1", "colour"),
+        ("[resolver]\nlexical_treshold = 0.5", "resolver.lexical_treshold"),
+        ("[resolver]\nlexical_threshold = 1.5", "resolver.lexical_threshold"),
+        ("[gardener]\nbatch_size = 0", "gardener.batch_size"),
+        ('[ablation]\ntiering_mode = "huge"', "ablation.tiering_mode"),
+        ('[embedding]\nprovider = "openai"', "embedding.provider"),
+        ("[decay]\nhalf_life_days = inf", "decay.half_life_days"),
+        ('[[sources]]\npath = "x"\nkind = "observation"', "sources.0"),
+        ("[ingest]\nchunk_max_chars = 10\nchunk_overlap_chars = 10", "ingest"),
+    ],
+)
+def test_invalid_file_values_name_the_key(tmp_path, toml, key):
+    with pytest.raises(ConfigError, match=rf"(?m)^  {key}: "):
+        load_settings(write(tmp_path, toml), env={})
+
+
+def test_unknown_env_and_override_keys_are_rejected():
+    with pytest.raises(ConfigError, match="db_pth"):
+        load_settings(env={"AGENTMEM_DB_PTH": "x"})
+    with pytest.raises(ConfigError, match="decay.enable"):
+        load_settings(env={}, overrides={"decay": {"enable": True}})
+
+
+def test_invalid_env_and_override_values_name_the_key():
+    with pytest.raises(ConfigError, match=r"(?m)^  gardener\.batch_size: "):
+        load_settings(env={"AGENTMEM_GARDENER__BATCH_SIZE": "0"})
+    with pytest.raises(ConfigError, match=r"(?m)^  decay\.archive_below: "):
+        load_settings(env={}, overrides={"decay": {"archive_below": 1.5}})
+
+
+def test_settings_rejects_unknown_keys_directly():
+    with pytest.raises(ValidationError):
+        Settings(colour=1)
+
+
+@pytest.mark.parametrize(
+    ("toml", "message"),
+    [("db_path = ", "not valid TOML"), (None, "cannot read")],
+)
+def test_unreadable_files_raise_config_error(tmp_path, toml, message):
+    path = tmp_path / "missing.toml" if toml is None else write(tmp_path, toml)
+    with pytest.raises(ConfigError, match=message):
+        load_settings(path, env={})
+
+
+def test_invalid_env_json_is_reported():
+    with pytest.raises(ConfigError, match="AGENTMEM_SOURCES is not valid JSON"):
+        load_settings(env={"AGENTMEM_SOURCES": "[oops"})
+
+
+def test_api_keys_stay_out_of_errors_reprs_and_hashes():
+    env = {"AGENTMEM_MODELS__EXTRACTION__API_KEY": "sk-secret"}
+    settings = load_settings(env=env)
+    assert settings.models.extraction.api_key.get_secret_value() == "sk-secret"
+    assert "sk-secret" not in repr(settings)
+    assert settings.config_hash() == Settings().config_hash()
+    with pytest.raises(ConfigError) as caught:
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__APIKEY": "sk-secret"})
+    assert "sk-secret" not in str(caught.value)
+
+
+def test_config_hash_changes_with_settings():
+    other = load_settings(env={}, overrides={"ablation": {"overwrite_only": True}})
+    assert other.config_hash() != Settings().config_hash()
+
+
+def test_run_manifest_requires_aware_time():
+    fields = {"run_id": "run_1", "config_hash": "h", "flags": Settings().ablation}
+    assert RunManifest(started_at=datetime(2025, 1, 1, tzinfo=UTC), **fields)
+    with pytest.raises(ValidationError):
+        RunManifest(started_at=datetime(2025, 1, 1), **fields)
+
+
+def test_example_file_is_valid_and_shows_the_defaults():
+    with EXAMPLE.open("rb") as handle:
+        data = tomllib.load(handle)
+    settings = load_settings(EXAMPLE, env={})
+    assert settings.sources[0].path == Path.home() / "notes"
+    assert settings.sources[0].kind is SourceKind.MARKDOWN
+    assert settings.model_copy(update={"sources": []}) == Settings()
+    assert set(data) == set(Settings.model_fields)
+
+
+def test_deep_nested_precedence_preserves_sibling_keys(tmp_path):
+    path = write(
+        tmp_path,
+        '[models.extraction]\nmodel = "from-file"\ntimeout_seconds = 15\nmax_tokens = 256\n',
+    )
+    settings = load_settings(
+        path,
+        env={
+            "AGENTMEM_MODELS__EXTRACTION__TIMEOUT_SECONDS": "30",
+            "AGENTMEM_MODELS__EXTRACTION__MAX_TOKENS": "512",
+        },
+        overrides={"models": {"extraction": {"max_tokens": 2048}}},
+    )
+    assert settings.models.extraction.model == "from-file"
+    assert settings.models.extraction.timeout_seconds == 30.0
+    assert settings.models.extraction.max_tokens == 2048
+    assert settings.models.extraction.base_url == "http://localhost:8080/v1"
+
+
+def test_falsy_overrides_and_empty_list_replace_lower_layers(tmp_path):
+    path = write(
+        tmp_path,
+        "seed = 7\n"
+        '[[sources]]\npath = "/from-file"\n'
+        "[ablation]\ndisable_gardener = true\n"
+        "[gardener]\nidle_seconds = 10\n",
+    )
+    settings = load_settings(
+        path,
+        env={"AGENTMEM_DECAY__ENABLED": "true"},
+        overrides={
+            "seed": 0,
+            "sources": [],
+            "ablation": {"disable_gardener": False},
+            "gardener": {"idle_seconds": 0},
+            "decay": {"enabled": False},
+        },
+    )
+    assert settings.seed == 0
+    assert settings.sources == []
+    assert settings.ablation.disable_gardener is False
+    assert settings.gardener.idle_seconds == 0.0
+    assert settings.decay.enabled is False
+
+
+def test_env_whole_table_json_merges_with_nested_key():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION": '{"model": "from-json", "max_tokens": 512}',
+        "AGENTMEM_MODELS__EXTRACTION__MAX_TOKENS": "256",
+    }
+    settings = load_settings(env=env)
+    assert settings.models.extraction.model == "from-json"
+    assert settings.models.extraction.max_tokens == 256
+
+
+def test_default_config_file_in_cwd_participates_in_precedence_and_validation(tmp_path):
+    write(tmp_path, "seed = 10\n[decay]\nhalf_life_days = 45\n")
+    settings = load_settings(env={"AGENTMEM_SEED": "20"}, overrides={"decay": {"enabled": True}})
+    assert settings.seed == 20
+    assert settings.decay.half_life_days == 45.0
+    assert settings.decay.enabled is True
+
+    write(tmp_path, "seed = ")
+    with pytest.raises(ConfigError, match="not valid TOML"):
+        load_settings(env={})
+
+
+def test_frontier_api_key_excluded_from_hash_and_repr():
+    without_key = load_settings(env={}, overrides={"models": {"frontier": {"model": "big"}}})
+    with_key = load_settings(
+        env={},
+        overrides={"models": {"frontier": {"model": "big", "api_key": "sk-frontier"}}},
+    )
+    assert with_key.config_hash() == without_key.config_hash()
+    assert "sk-frontier" not in repr(with_key)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "key"),
+    [
+        ({"resolver": {"lexical_threshold": float("nan")}}, "resolver.lexical_threshold"),
+        ({"ingest": {"debounce_seconds": float("nan")}}, "ingest.debounce_seconds"),
+        ({"models": {"extraction": {"temperature": -0.1}}}, "models.extraction.temperature"),
+        ({"models": {"extraction": {"model": ""}}}, "models.extraction.model"),
+        ({"embedding": {"dim": 0}}, "embedding.dim"),
+        ({"max_observation_chars": 0}, "max_observation_chars"),
+    ],
+)
+def test_invalid_boundary_and_nan_values_are_rejected(overrides, key):
+    with pytest.raises(ConfigError, match=rf"(?m)^  {key}: "):
+        load_settings(env={}, overrides=overrides)
+
+
+def test_run_manifest_rejects_naive_iso_string_and_converts_to_utc():
+    fields = {"run_id": "run_1", "config_hash": "h", "flags": Settings().ablation}
+    with pytest.raises(ValidationError):
+        RunManifest(started_at="2025-01-01T00:00:00", **fields)
+    manifest = RunManifest(started_at="2025-01-01T02:00:00+02:00", **fields)
+    assert manifest.started_at == datetime(2025, 1, 1, tzinfo=UTC)
