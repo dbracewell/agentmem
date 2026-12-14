@@ -35,3 +35,14 @@ def test_repeated_configuration_does_not_duplicate(capsys):
     configure_logging()
     logging.getLogger("agentmem.test").warning("once")
     assert capsys.readouterr().err.count("once") == 1
+
+
+@pytest.mark.parametrize("verbosity", [2, 3])
+def test_debug_verbosity_writes_only_to_stderr_and_keeps_thirdparty_quiet(capsys, verbosity):
+    configure_logging(verbosity)
+    logging.getLogger("agentmem.test").debug("hello-debug")
+    logging.getLogger("thirdparty").info("quiet-thirdparty")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "hello-debug" in err
+    assert "quiet-thirdparty" not in err
