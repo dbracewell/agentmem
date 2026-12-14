@@ -93,6 +93,8 @@ class ModelsSettings(Section):
     synthesis: ModelSettings = Field(default_factory=ModelSettings)
     frontier: ModelSettings | None = None
     """The large model used by the ``tiered`` and ``frontier-only`` modes."""
+    judge: ModelSettings = Field(default_factory=ModelSettings)
+    """Grades benchmark answers (F-13); local by default."""
 
 
 class IngestSettings(Section):

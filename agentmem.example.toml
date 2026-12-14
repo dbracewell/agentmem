@@ -31,6 +31,11 @@ model = "qwen2.5-7b-instruct"
 base_url = "http://localhost:8080/v1"
 model = "qwen2.5-7b-instruct"
 
+# Grades answers in benchmark runs. A remote endpoint sends questions and answers to it.
+[models.judge]
+base_url = "http://localhost:8080/v1"
+model = "qwen2.5-7b-instruct"
+
 # The large model, needed only when ablation.tiering_mode is "tiered" or "frontier-only".
 # [models.frontier]
 # base_url = "http://localhost:8081/v1"

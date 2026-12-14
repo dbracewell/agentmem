@@ -9,6 +9,10 @@ class LLMError(Exception):
     """A model call failed: bad endpoint settings, timeout, HTTP error or unusable reply."""
 
 
+class LLMReplyError(LLMError):
+    """The model answered, but its reply is not the JSON object that was asked for."""
+
+
 @runtime_checkable
 class LLMClient(Protocol):
     @property
@@ -35,7 +39,7 @@ def parse_json_object(text: str) -> dict[str, Any]:
     try:
         value = json.loads(text)
     except (ValueError, RecursionError):
-        raise LLMError("the model reply is not valid JSON") from None
+        raise LLMReplyError("the model reply is not valid JSON") from None
     if not isinstance(value, dict):
-        raise LLMError("the model reply is not a JSON object")
+        raise LLMReplyError("the model reply is not a JSON object")
     return value
