@@ -1,3 +1,4 @@
+import hashlib
 import random
 from datetime import UTC, datetime
 
@@ -197,3 +198,167 @@ def test_chunk_hashes_ignore_line_endings_and_trailing_whitespace(kind):
 
     assert [c.text_hash for c in changed] == [c.text_hash for c in original]
     assert_consistent(load(noisy, kind), changed, 80)
+
+
+def test_markdown_heading_and_fence_edge_cases():
+    md = (
+        "---\n# front matter comment\n---\n"
+        "Preamble after front matter.\n\n"
+        "```inline code```\n"
+        "~~~~\n# inside tilde fence\n```\n~~~~\n"
+        "    # indented four spaces\n"
+        "####### seven hashes\n"
+        "#hashtag\n\n"
+        "## C#\nBody for C#.\n\n"
+        "##\nEmpty heading body.\n"
+    )
+    loaded = load(md)
+    chunks = chunk_file(loaded)
+
+    assert [chunk.heading for chunk in chunks] == [None, None, "C#", None]
+    assert "# inside tilde fence" in chunks[1].text
+    assert "####### seven hashes" in chunks[1].text
+    assert "#hashtag" in chunks[1].text
+    assert_consistent(loaded, chunks, 1500)
+
+
+def test_front_matter_only_markdown():
+    loaded = load("---\ntitle: only\n---")
+    chunks = chunk_file(loaded)
+
+    assert len(chunks) == 1
+    assert chunks[0].heading is None
+    assert_consistent(loaded, chunks, 1500)
+
+
+def test_pdf_blank_page_and_no_pages_fallback():
+    text = "First page.\n\n   \n\nThird page."
+    pages = [
+        PageSpan(page=1, start_offset=0, end_offset=11),
+        PageSpan(page=2, start_offset=13, end_offset=16),
+        PageSpan(page=3, start_offset=18, end_offset=len(text)),
+    ]
+    loaded = load(text, SourceKind.PDF, pages)
+    chunks = chunk_file(loaded)
+
+    assert [(c.ord, c.page, c.heading) for c in chunks] == [(0, 1, None), (1, 3, None)]
+    assert_consistent(loaded, chunks, 1500)
+
+    without_pages = load("alpha " * 30, SourceKind.PDF)
+    fallback_chunks = chunk_file(without_pages, settings(50, 10))
+    assert len(fallback_chunks) > 1
+    assert all(c.page is None and c.heading is None for c in fallback_chunks)
+    assert_consistent(without_pages, fallback_chunks, 50)
+
+
+def test_editing_one_pdf_page_keeps_other_page_hashes():
+    p1, p2, p3 = "Page one text.", "Page two text.", "Page three text."
+    before_text = f"{p1}\n\n{p2}\n\n{p3}"
+    before_pages = [
+        PageSpan(page=1, start_offset=0, end_offset=len(p1)),
+        PageSpan(page=2, start_offset=len(p1) + 2, end_offset=len(p1) + 2 + len(p2)),
+        PageSpan(
+            page=3,
+            start_offset=len(p1) + len(p2) + 4,
+            end_offset=len(before_text),
+        ),
+    ]
+    p2_edited = "Page two was rewritten completely. " * 20
+    after_text = f"{p1}\n\n{p2_edited}\n\n{p3}"
+    after_pages = [
+        PageSpan(page=1, start_offset=0, end_offset=len(p1)),
+        PageSpan(page=2, start_offset=len(p1) + 2, end_offset=len(p1) + 2 + len(p2_edited)),
+        PageSpan(
+            page=3,
+            start_offset=len(p1) + len(p2_edited) + 4,
+            end_offset=len(after_text),
+        ),
+    ]
+
+    before = chunk_file(load(before_text, SourceKind.PDF, before_pages), settings(100, 20))
+    after = chunk_file(load(after_text, SourceKind.PDF, after_pages), settings(100, 20))
+
+    assert [c.text_hash for c in before if c.page == 1] == [
+        c.text_hash for c in after if c.page == 1
+    ]
+    assert [c.text_hash for c in before if c.page == 3] == [
+        c.text_hash for c in after if c.page == 3
+    ]
+    assert [c.text_hash for c in before if c.page == 2] != [
+        c.text_hash for c in after if c.page == 2
+    ]
+
+
+def test_pdf_chunk_hashes_ignore_line_endings_and_trailing_whitespace():
+    p1, p2 = "line a\nline b", "line c\nline d"
+    clean_text = f"{p1}\n\n{p2}"
+    clean_pages = [
+        PageSpan(page=1, start_offset=0, end_offset=len(p1)),
+        PageSpan(page=2, start_offset=len(p1) + 2, end_offset=len(clean_text)),
+    ]
+    n1, n2 = "line a  \r\nline b\t", "line c \rline d   "
+    noisy_text = f"{n1}\r\n\r\n{n2}"
+    noisy_pages = [
+        PageSpan(page=1, start_offset=0, end_offset=len(n1)),
+        PageSpan(page=2, start_offset=len(n1) + 4, end_offset=len(noisy_text)),
+    ]
+
+    clean_loaded = load(clean_text, SourceKind.PDF, clean_pages)
+    noisy_loaded = load(noisy_text, SourceKind.PDF, noisy_pages)
+    clean_chunks = chunk_file(clean_loaded)
+    noisy_chunks = chunk_file(noisy_loaded)
+
+    assert [c.text_hash for c in noisy_chunks] == [c.text_hash for c in clean_chunks]
+    assert_consistent(noisy_loaded, noisy_chunks, 1500)
+
+
+def test_code_and_text_and_observation_metadata_and_multilang_defs():
+    polyglot = (
+        "// JS function\n"
+        "export default async function render() {\n    return 1;\n}\n"
+        "/* Rust doc */\n"
+        "pub(crate) async fn serve() {\n    ()\n}\n"
+        "func main() {}\n"
+    )
+    loaded_code = load(polyglot, SourceKind.CODE)
+    code_chunks = chunk_file(loaded_code)
+    assert len(code_chunks) == 3
+    assert code_chunks[0].text.startswith("// JS function\nexport default async function render")
+    assert code_chunks[1].text.startswith("/* Rust doc */\npub(crate) async fn serve")
+    assert code_chunks[2].text == "func main() {}"
+    assert all(c.heading is None and c.page is None for c in code_chunks)
+    assert_consistent(loaded_code, code_chunks, 1500)
+
+    loaded_obs = load("first note\n\nsecond note\n", SourceKind.OBSERVATION)
+    obs_chunks = chunk_file(loaded_obs)
+    assert [c.text for c in obs_chunks] == ["first note", "second note"]
+    assert all(c.heading is None and c.page is None for c in obs_chunks)
+    assert_consistent(loaded_obs, obs_chunks, 1500)
+
+
+def test_default_settings_cap_and_extreme_cap_overlap():
+    big = load("# Huge\n\n" + ("sentence with words. " * 200))
+    chunks = chunk_file(big)
+    assert len(chunks) > 1
+    assert_consistent(big, chunks, IngestSettings().chunk_max_chars)
+
+    tight = load("a\n b\n\t\t\tc")
+    tight_chunks = chunk_file(tight, settings(1, 0))
+    assert [c.text for c in tight_chunks] == ["a", "b", "c"]
+    assert_consistent(tight, tight_chunks, 1)
+
+    max_overlap = load("word " * 10)
+    overlap_chunks = chunk_file(max_overlap, settings(10, 9))
+    assert len(overlap_chunks) > 1
+    assert_consistent(max_overlap, overlap_chunks, 10)
+
+
+def test_text_hash_is_sha256_and_handles_lone_surrogates():
+    sample = "\r\n  hello  \r\nworld\t\n\n"
+    expected = hashlib.sha256(normalize_text(sample).encode("utf-8")).hexdigest()
+    digest = text_hash(sample)
+    assert digest == expected
+    assert len(digest) == 64
+
+    surrogate_digest = text_hash("damaged pdf \ud800 text")
+    assert len(surrogate_digest) == 64
