@@ -8,7 +8,7 @@ from pypdf import PdfReader, PdfWriter
 
 from agentmem.config import IngestSettings
 from agentmem.ingest.loaders import DEFAULT_MAX_BYTES, LoadError, detect_kind, load_file
-from agentmem.models import SourceKind
+from agentmem.models import LoadedFile, SourceKind
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "loaders"
 
@@ -170,3 +170,70 @@ def test_mtime_is_utc(tmp_path):
 )
 def test_detect_kind(name, kind):
     assert detect_kind(Path(name)) is kind
+
+
+@pytest.mark.parametrize("name", ["sample.md", "sample.pdf", "sample.py", "sample.txt"])
+def test_fixtures_return_loaded_file_with_size_metadata(name):
+    path = FIXTURES / name
+
+    loaded = load_file(path)
+
+    assert isinstance(loaded, LoadedFile)
+    assert loaded.metadata["size_bytes"] == path.stat().st_size
+
+
+def test_zero_page_pdf_is_skipped(tmp_path):
+    buffer = io.BytesIO()
+    PdfWriter().write(buffer)
+
+    assert "no pages" in skipped(write(tmp_path, "empty_pages.pdf", buffer.getvalue()))
+
+
+def test_oversize_pdf_file_is_skipped():
+    path = FIXTURES / "sample.pdf"
+
+    assert "larger than the limit" in skipped(path, max_bytes=path.stat().st_size - 1)
+
+
+def test_pdf_cleans_nuls_surrogates_and_line_endings(monkeypatch):
+    pages = iter(["first\x00\r\nline", "second\ud800\rline"])
+    monkeypatch.setattr("pypdf.PageObject.extract_text", lambda self: next(pages))
+
+    loaded = load_file(FIXTURES / "sample.pdf")
+
+    assert "\x00" not in loaded.text
+    assert "\r" not in loaded.text
+    loaded.text.encode("utf-8")
+    texts = [loaded.text[span.start_offset : span.end_offset] for span in loaded.pages]
+    assert texts == ["first\nline", "second?\nline"]
+
+
+def test_utf16_with_nul_is_skipped_as_binary(tmp_path):
+    path = write(tmp_path, "utf32.txt", b"\xff\xfe\x00\x00a\x00\x00\x00")
+
+    assert skipped(path) == "binary content"
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("bad.md", b"# title\n\x80\xff"),
+        ("bad.py", b"# comment \xfe\xff\n"),
+        ("bom_utf8.txt", b"\xef\xbb\xbfcaf\xe9"),
+        ("odd_utf16.txt", b"\xff\xfeabc"),
+        ("surrogate_utf16.txt", b"\xff\xfe\x00\xd8"),
+    ],
+)
+def test_undecodable_bytes_never_raise(tmp_path, name, data):
+    loaded = load_file(write(tmp_path, name, data))
+
+    assert "\ufffd" in loaded.text
+    assert loaded.metadata["decode_errors"] is True
+    loaded.text.encode("utf-8")
+
+
+def test_broken_symlink_is_skipped(tmp_path):
+    link = tmp_path / "broken.md"
+    link.symlink_to(tmp_path / "does_not_exist.md")
+
+    assert "cannot read" in skipped(link)
