@@ -1,6 +1,15 @@
+import shutil
+import subprocess
+import tomllib
+import zipfile
+from importlib import resources
+from pathlib import Path
+
 import pytest
 
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(scope="module")
@@ -85,3 +94,43 @@ def test_default_cardinality_is_configurable():
 def test_invalid_specs_are_rejected(specs):
     with pytest.raises(ValueError):
         PredicateRegistry(specs)
+
+
+def test_shipped_toml_entries_and_synonyms_normalize_consistently(registry):
+    raw = tomllib.loads(
+        resources.files("agentmem.extract").joinpath("predicates.toml").read_text("utf-8")
+    )
+    single = {name for name, spec in raw.items() if spec["cardinality"] == "single"}
+    multi = {name for name, spec in raw.items() if spec["cardinality"] == "multi"}
+    assert "works_at" in single
+    assert "authored" in multi
+
+    for canonical, spec in raw.items():
+        expected = Cardinality(spec["cardinality"])
+        assert registry.normalize(canonical) == canonical
+        assert registry.cardinality(canonical) is expected
+        for synonym in spec.get("synonyms", ()):
+            spaced = synonym.replace("_", " ").upper()
+            assert registry.normalize(synonym) == canonical
+            assert registry.normalize(spaced) == canonical
+            assert registry.cardinality(spaced) is expected
+
+
+def test_predicates_toml_ships_in_built_wheel(tmp_path):
+    uv = shutil.which("uv")
+    assert uv is not None, "uv executable must be on PATH to build the package wheel"
+    subprocess.run(
+        [uv, "build", "--wheel", "--offline", "--out-dir", str(tmp_path), str(ROOT)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheels = list(tmp_path.glob("agentmem-*.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as archive:
+        assert "agentmem/extract/predicates.toml" in archive.namelist()
+        data = tomllib.loads(archive.read("agentmem/extract/predicates.toml").decode("utf-8"))
+
+    shipped = PredicateRegistry(data)
+    assert shipped.cardinality("works_at") is Cardinality.SINGLE
+    assert shipped.cardinality("authored") is Cardinality.MULTI
