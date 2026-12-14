@@ -61,6 +61,36 @@ def test_none_overrides_are_ignored(tmp_path):
     assert settings.db_path == Path("file.duckdb")
 
 
+def test_nested_none_overrides_do_not_materialize_optional_section():
+    overrides = {"models": {"frontier": {"model": None}}}
+    settings = load_settings(env={}, overrides=overrides)
+    assert settings.models.frontier is None
+
+
+def test_nested_none_overrides_do_not_hide_invalid_file_section(tmp_path):
+    path = write(tmp_path, 'ablation = "invalid"\n')
+    with pytest.raises(ConfigError, match=r"(?m)^  ablation: "):
+        load_settings(path, env={}, overrides={"ablation": {"tiering_mode": None}})
+
+
+def test_precedence_for_lists_and_top_level_keys(tmp_path):
+    path = write(tmp_path, 'seed = 1\n[[sources]]\npath = "/from-file"\n')
+    from_env = load_settings(
+        path,
+        env={"AGENTMEM_SEED": "2", "AGENTMEM_SOURCES": '[{"path": "/from-env"}]'},
+    )
+    assert from_env.seed == 2
+    assert [src.path for src in from_env.sources] == [Path("/from-env")]
+
+    from_override = load_settings(
+        path,
+        env={"AGENTMEM_SEED": "2", "AGENTMEM_SOURCES": '[{"path": "/from-env"}]'},
+        overrides={"seed": 3, "sources": [{"path": "/from-override"}]},
+    )
+    assert from_override.seed == 3
+    assert [src.path for src in from_override.sources] == [Path("/from-override")]
+
+
 def test_environment_is_read_by_default(monkeypatch):
     monkeypatch.setenv("AGENTMEM_ABLATION__DISABLE_GARDENER", "true")
     assert load_settings().ablation.disable_gardener is True
@@ -102,6 +132,13 @@ def test_unknown_env_and_override_keys_are_rejected():
         load_settings(env={"AGENTMEM_DB_PTH": "x"})
     with pytest.raises(ConfigError, match="decay.enable"):
         load_settings(env={}, overrides={"decay": {"enable": True}})
+
+
+def test_invalid_env_and_override_values_name_the_key():
+    with pytest.raises(ConfigError, match=r"(?m)^  gardener\.batch_size: "):
+        load_settings(env={"AGENTMEM_GARDENER__BATCH_SIZE": "0"})
+    with pytest.raises(ConfigError, match=r"(?m)^  decay\.archive_below: "):
+        load_settings(env={}, overrides={"decay": {"archive_below": 1.5}})
 
 
 def test_settings_rejects_unknown_keys_directly():

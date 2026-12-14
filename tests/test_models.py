@@ -120,3 +120,64 @@ def test_search_result_round_trips_through_json():
     )
     result = models.SearchResult(query_type="factual", claims=[view])
     assert models.SearchResult.model_validate_json(result.model_dump_json()) == result
+
+
+def test_claim_accepts_entity_object_without_literal():
+    claim = make_claim(object_literal=None, object_entity_id="ent_b")
+    assert claim.object_entity_id == "ent_b"
+    assert claim.object_literal is None
+
+
+def test_interval_and_offset_order_validators():
+    earlier = AWARE - timedelta(seconds=1)
+    with pytest.raises(ValidationError):
+        models.Document(
+            source_id="src_1",
+            path="a.md",
+            content_hash="h",
+            mtime=AWARE,
+            tx_from=AWARE,
+            tx_to=earlier,
+        )
+    with pytest.raises(ValidationError):
+        models.Chunk(ord=0, text="hi", text_hash="h", start_offset=5, end_offset=2)
+    with pytest.raises(ValidationError):
+        models.Chunk(
+            ord=0,
+            text="hi",
+            text_hash="h",
+            start_offset=0,
+            end_offset=2,
+            tx_from=AWARE,
+            tx_to=earlier,
+        )
+    with pytest.raises(ValidationError):
+        models.Chunk(ord=0, text="hi", text_hash="h", start_offset=0, end_offset=2, page=0)
+    with pytest.raises(ValidationError):
+        models.Provenance(
+            claim_id="clm_1",
+            chunk_id="chk_1",
+            doc_id="doc_1",
+            start_offset=10,
+            end_offset=5,
+            extractor_model="m",
+            added_at=AWARE,
+        )
+    with pytest.raises(ValidationError):
+        models.PageSpan(page=0, start_offset=0, end_offset=1)
+    with pytest.raises(ValidationError):
+        models.PageSpan(page=1, start_offset=5, end_offset=1)
+    with pytest.raises(ValidationError):
+        models.MergeRecord(
+            winner_id="ent_1",
+            loser_ids=[],
+            reason="dup",
+            score=0.95,
+            created_at=AWARE,
+        )
+
+
+def test_all_models_forbid_extra_fields():
+    assert models.GraphStats().model_config["extra"] == "forbid"
+    for model in ALL_MODELS:
+        assert model.model_config.get("extra") == "forbid", model.__name__
