@@ -1,15 +1,17 @@
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
-from agentmem.config import Settings
+from agentmem.config import ModelSettings, Settings, load_settings
 from agentmem.eval import metrics
 from agentmem.eval.baselines.base import MemorySystem
 from agentmem.eval.judge import VERDICT_SCHEMA, LLMJudge, create_judge
 from agentmem.eval.types import BenchInput, BenchItem, Verdict
-from agentmem.llm.base import LLMError
+from agentmem.llm.base import LLMClient, LLMError
+from agentmem.llm.openai_compat import OpenAICompatibleClient
 from agentmem.models import GraphStats, QueryType
 
 T1 = datetime(2024, 1, 1, tzinfo=UTC)
@@ -198,3 +200,217 @@ def test_the_default_judge_is_local():
     settings = Settings()
     assert settings.models.judge.base_url.startswith("http://localhost")
     assert create_judge(settings, env={}).model_id == settings.models.judge.model
+
+
+def test_bench_item_allows_equal_timestamps_and_normalizes_timezones():
+    plus_two = timezone(timedelta(hours=2))
+    same_as_t1 = datetime(2024, 1, 1, 2, 0, tzinfo=plus_two)
+    item = _item(
+        inputs=[
+            BenchInput(text="first", at=T1),
+            BenchInput(text="second", at=same_as_t1, source="session-1"),
+        ]
+    )
+    assert [i.text for i in item.inputs] == ["first", "second"]
+    assert item.inputs[1].at == T1
+    assert item.inputs[1].source == "session-1"
+
+    # 2024-01-01T03:00+02:00 is 01:00Z, which is after 00:00Z (T1).
+    later_in_offset = datetime(2024, 1, 1, 3, 0, tzinfo=plus_two)
+    with pytest.raises(ValidationError, match="ordered by time"):
+        _item(
+            inputs=[
+                BenchInput(text="later", at=later_in_offset),
+                BenchInput(text="earlier", at=T1),
+            ]
+        )
+
+
+def test_bench_types_are_frozen_forbid_extra_and_validate_fields():
+    item = _item()
+    with pytest.raises(ValidationError):
+        item.question = "changed"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        BenchInput(text="x", at=T1, extra_field=1)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        BenchItem(
+            item_id="q1",
+            inputs=[],
+            question="Where?",
+            gold_answer="Acme",
+            query_type=QueryType.FACTUAL,
+        )
+    with pytest.raises(ValidationError):
+        BenchItem(
+            item_id="q1",
+            inputs=[BenchInput(text="x", at=T1)],
+            question="Where?",
+            gold_answer="Acme",
+            query_type=QueryType.TEMPORAL,
+            as_of=datetime(2024, 1, 1),
+        )
+    current = BenchItem(
+        item_id="q2",
+        inputs=[BenchInput(text="x", at=T1)],
+        question="Where?",
+        gold_answer="Acme",
+        query_type=QueryType.FACTUAL,
+        as_of=None,
+    )
+    assert current.as_of is None
+    assert current.tests_update is False
+
+
+@pytest.mark.parametrize(
+    ("prediction", "gold", "expected_f1", "expected_em"),
+    [
+        ("Acme", "", 0.0, False),
+        ("!!!", "   ", 1.0, True),
+        ("Ａｃｍｅ　Ｃｏｒｐ．", "acme corp", 1.0, True),
+        ("a b c", "b c d e", 2 / 3, False),
+    ],
+)
+def test_token_f1_and_exact_match_edge_cases(prediction, gold, expected_f1, expected_em):
+    assert metrics.token_f1(prediction, gold) == pytest.approx(expected_f1)
+    assert metrics.exact_match(prediction, gold) is expected_em
+
+
+def test_judge_and_contradiction_accuracy_edge_cases():
+    assert metrics.judge_accuracy(v for v in [Verdict.CORRECT, Verdict.CORRECT]) == (
+        metrics.JudgeScore(accuracy=1.0, correct=2, judged=2, unparseable=0)
+    )
+    assert metrics.judge_accuracy([Verdict.INCORRECT]) == metrics.JudgeScore(
+        accuracy=0.0, correct=0, judged=1, unparseable=0
+    )
+
+    non_update = _item(tests_update=False)
+    assert metrics.contradiction_accuracy([(non_update, Verdict.CORRECT)]) == metrics.JudgeScore(
+        accuracy=None, correct=0, judged=0, unparseable=0
+    )
+
+    current_update = BenchItem(
+        item_id="q2",
+        inputs=[BenchInput(text="old", at=T1), BenchInput(text="new", at=T2)],
+        question="Where does Ana work now?",
+        gold_answer="Globex",
+        query_type=QueryType.FACTUAL,
+        as_of=None,
+        tests_update=True,
+    )
+    past_update = _item(tests_update=True)
+    score = metrics.contradiction_accuracy(
+        pair for pair in [(current_update, Verdict.CORRECT), (past_update, Verdict.INCORRECT)]
+    )
+    assert score == metrics.JudgeScore(accuracy=0.5, correct=1, judged=2, unparseable=0)
+
+
+def test_compression_ratio_throughput_and_p95_edge_cases():
+    # Only canonical entities and active_claims count; merged_entities and claims do not.
+    before = GraphStats(entities=5, merged_entities=99, active_claims=5, claims=50)
+    after = GraphStats(entities=5, merged_entities=0, active_claims=5, claims=5)
+    assert metrics.compression_ratio(before, after) == pytest.approx(1.0)
+    assert metrics.compression_ratio(GraphStats(), after) == pytest.approx(0.0)
+
+    assert metrics.throughput(0, 5.0) == pytest.approx(0.0)
+    for bad_count, bad_seconds in [(-1, 1.0), (1, float("nan")), (1, float("inf"))]:
+        with pytest.raises(ValueError):
+            metrics.throughput(bad_count, bad_seconds)
+
+    values = [30.0, 10.0, 20.0]
+    p95 = metrics.p95_latency(values)
+    assert type(p95) is float
+    assert values == [30.0, 10.0, 20.0]
+    assert metrics.p95_latency([0.0, 0.0]) == 0.0
+    for bad in ([-0.1], [float("inf")], [float("-inf")]):
+        with pytest.raises(ValueError):
+            metrics.p95_latency(bad)
+
+
+def test_vram_zero_mib_is_not_none_and_uses_expected_query(monkeypatch):
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout="0\n")
+
+    monkeypatch.setattr(metrics.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(metrics.subprocess, "run", run)
+
+    assert metrics.probe_vram() == 0
+    assert seen[0][0] == [
+        "/usr/bin/nvidia-smi",
+        "--query-gpu=memory.used",
+        "--format=csv,noheader,nounits",
+    ]
+
+
+def test_judge_accepts_any_llm_client_and_rejects_non_bool_correct():
+    class CustomClient:
+        model_id = "custom-judge"
+
+        def __init__(self, replies):
+            self._replies = iter(replies)
+
+        def complete(self, prompt, *, max_tokens=None):
+            raise AssertionError("judge should use complete_json")
+
+        def complete_json(self, prompt, schema, *, max_tokens=None):
+            return next(self._replies)
+
+    client = CustomClient([{"correct": True}, {"correct": 1}, {"correct": 0}, {"correct": None}])
+    assert isinstance(client, LLMClient)
+    judge = LLMJudge(client)
+    assert judge.model_id == "custom-judge"
+
+    verdicts = [judge.judge("Q?", "Acme", "Acme") for _ in range(4)]
+    assert verdicts == [
+        Verdict.CORRECT,
+        Verdict.UNPARSEABLE,
+        Verdict.UNPARSEABLE,
+        Verdict.UNPARSEABLE,
+    ]
+    assert metrics.judge_accuracy(verdicts) == metrics.JudgeScore(
+        accuracy=1.0, correct=1, judged=1, unparseable=3
+    )
+
+
+def test_judge_with_openai_compatible_client_distinguishes_reply_and_transport_errors():
+    responses = iter(
+        [
+            httpx.Response(200, json={"choices": [{"message": {"content": '{"correct": true}'}}]}),
+            httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]}),
+            httpx.Response(500, text="server error"),
+        ]
+    )
+    client = OpenAICompatibleClient(
+        ModelSettings(), env={}, transport=httpx.MockTransport(lambda request: next(responses))
+    )
+    judge = LLMJudge(client)
+
+    assert judge.judge("Where?", "Acme", "Acme") is Verdict.CORRECT
+    assert judge.judge("Where?", "Acme", "Acme") is Verdict.UNPARSEABLE
+    with pytest.raises(LLMError):
+        judge.judge("Where?", "Acme", "Acme")
+
+
+def test_create_judge_honors_settings_and_keeps_judge_api_key_out_of_hash():
+    settings = load_settings(
+        env={},
+        overrides={
+            "models": {
+                "judge": {
+                    "base_url": "https://judge.example.test/v1",
+                    "model": "remote-judge",
+                    "api_key_env": "JUDGE_KEY",
+                }
+            }
+        },
+    )
+    judge = create_judge(settings, env={"JUDGE_KEY": "sk-judge-secret"})
+    assert judge.model_id == "remote-judge"
+    with pytest.raises(LLMError):
+        create_judge(settings, env={})
+
+    with_key = load_settings(env={}, overrides={"models": {"judge": {"api_key": "sk-judge"}}})
+    assert with_key.config_hash() == Settings().config_hash()
+    assert "sk-judge" not in repr(with_key)
