@@ -1,0 +1,825 @@
+"""``Store`` on an embedded DuckDB database.
+
+One process owns the file. Writes are serialized with a re-entrant lock; each thread reads
+and writes through its own cursor (architecture §7).
+"""
+
+import json
+import os
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Self
+
+import duckdb
+import numpy as np
+
+from agentmem.clock import Clock, SystemClock
+from agentmem.config import EmbeddingSettings, RunManifest
+from agentmem.models import (
+    Chunk,
+    Claim,
+    ClaimLink,
+    ClaimStatus,
+    Document,
+    Entity,
+    EntityAlias,
+    GardenerRun,
+    IngestLogEntry,
+    LinkKind,
+    Provenance,
+    Source,
+)
+from agentmem.names import normalize_name
+from agentmem.store.base import (
+    ChunkHit,
+    ClaimKey,
+    DocumentWrite,
+    EmbeddingMismatchError,
+    EntityHit,
+    StoreError,
+)
+from agentmem.store.migrate import Migration, has_table, migrate
+
+MEMORY = ":memory:"
+_READ_ONLY_META = frozenset({"schema_version", "embed_model_id", "embed_dim"})
+_VERSION_FIELDS = frozenset({"version_id", "claim_id", "tx_from", "tx_to"})
+_CLAIM_COLUMNS = tuple(Claim.model_fields)
+# The ids of all entities that share a canonical_id with the entity given as parameter.
+_GROUP = (
+    "SELECT entity_id FROM entities WHERE canonical_id = "
+    "(SELECT canonical_id FROM entities WHERE entity_id = ?)"
+)
+
+
+class DuckDBStore:
+    """Open (and create or upgrade) the database at ``path``, or ``":memory:"``.
+
+    ``embed_model_id`` and ``embed_dim`` are recorded in a new database. For an existing one,
+    a value that differs raises ``EmbeddingMismatchError``; ``None`` accepts what is stored.
+    """
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        clock: Clock | None = None,
+        embed_model_id: str | None = None,
+        embed_dim: int | None = None,
+        migrations: Sequence[Migration] | None = None,
+    ) -> None:
+        if embed_dim is not None and embed_dim <= 0:
+            raise ValueError("embed_dim must be positive")
+        database = os.fspath(path)
+        # DuckDB would silently treat an empty path as an in-memory database.
+        if not database.strip() or "\x00" in database:
+            raise StoreError(f"invalid database path: {database!r}")
+        self._clock = clock or SystemClock()
+        self._write_lock = threading.RLock()
+        self._cursor_lock = threading.Lock()
+        self._cursors: dict[threading.Thread, duckdb.DuckDBPyConnection] = {}
+        self._local = threading.local()
+        self._closed = False
+        self._connection = _connect(database)
+        try:
+            self._open(embed_model_id, embed_dim, migrations)
+        except duckdb.Error as error:
+            self.close()
+            raise StoreError(f"cannot open database {database}: {error}") from error
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(
+        self,
+        model_id: str | None,
+        dim: int | None,
+        migrations: Sequence[Migration] | None,
+    ) -> None:
+        stored: dict[str, str] = {}
+        if has_table(self._connection, "meta"):
+            stored = dict(self._connection.execute("SELECT key, value FROM meta").fetchall())
+        stored_model = stored.get("embed_model_id")
+        stored_dim = stored.get("embed_dim")
+        # Checked before migrating, so that a rejected database is left untouched.
+        if (model_id is not None and stored_model not in (None, model_id)) or (
+            dim is not None and stored_dim not in (None, str(dim))
+        ):
+            raise EmbeddingMismatchError(
+                f"the database was built with embedding model {stored_model!r} "
+                f"(dim {stored_dim}), but {model_id or stored_model!r} "
+                f"(dim {dim or stored_dim}) is configured. Restore the previous [embedding] "
+                "settings, or use a new database; vectors must be re-embedded to change models."
+            )
+        defaults = EmbeddingSettings()
+        self.embed_model_id = stored_model or model_id or defaults.model
+        self.embed_dim = int(stored_dim or dim or defaults.dim)
+        migrate(
+            self._connection,
+            clock=self._clock,
+            embed_dim=self.embed_dim,
+            meta={"embed_model_id": self.embed_model_id, "embed_dim": str(self.embed_dim)},
+            migrations=migrations,
+        )
+
+    def close(self) -> None:
+        with self._write_lock, self._cursor_lock:
+            self._closed = True
+            for cursor in self._cursors.values():
+                cursor.close()
+            self._cursors.clear()
+            self._connection.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    # --- connections ---------------------------------------------------------
+
+    def _cursor(self) -> duckdb.DuckDBPyConnection:
+        with self._cursor_lock:
+            if self._closed:
+                raise StoreError("the store is closed")
+            thread = threading.current_thread()
+            cursor = self._cursors.get(thread)
+            if cursor is None:
+                for dead in [other for other in self._cursors if not other.is_alive()]:
+                    self._cursors.pop(dead).close()
+                cursor = self._cursors[thread] = self._connection.cursor()
+            return cursor
+
+    @contextmanager
+    def _transaction(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        """Run a write. Nested uses on one thread join the outer transaction."""
+        with self._write_lock:
+            cursor = self._cursor()
+            if getattr(self._local, "in_transaction", False):
+                yield cursor
+                return
+            cursor.begin()
+            self._local.in_transaction = True
+            try:
+                yield cursor
+                cursor.commit()
+            except BaseException as error:
+                cursor.rollback()
+                if isinstance(error, duckdb.Error):
+                    raise StoreError(f"database write failed: {error}") from error
+                raise
+            finally:
+                self._local.in_transaction = False
+
+    def _rows(self, sql: str, parameters: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        cursor = self._cursor()
+        try:
+            cursor.execute(sql, list(parameters))
+            names = [column[0] for column in cursor.description]
+            return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+        except duckdb.Error as error:
+            raise StoreError(f"database read failed: {error}") from error
+
+    # --- meta ----------------------------------------------------------------
+
+    def get_meta(self, key: str) -> str | None:
+        rows = self._rows("SELECT value FROM meta WHERE key = ?", [key])
+        return rows[0]["value"] if rows else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        if key in _READ_ONLY_META:
+            raise StoreError(f"meta key {key!r} is read-only")
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [key, value],
+            )
+
+    # --- sources -------------------------------------------------------------
+
+    def add_source(self, source: Source) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO sources (source_id, root_path, kind, added_at) VALUES (?, ?, ?, ?)",
+                [source.source_id, source.root_path, source.kind.value, source.added_at],
+            )
+
+    def get_source(self, source_id: str) -> Source | None:
+        rows = self._rows("SELECT * FROM sources WHERE source_id = ?", [source_id])
+        return Source.model_validate(rows[0]) if rows else None
+
+    def list_sources(self) -> list[Source]:
+        rows = self._rows("SELECT * FROM sources ORDER BY added_at, source_id")
+        return [Source.model_validate(row) for row in rows]
+
+    # --- documents and chunks ------------------------------------------------
+
+    def put_document(self, document: Document, chunks: Sequence[Chunk]) -> DocumentWrite:
+        if document.tx_to is not None:
+            raise StoreError("a new document version must be open (tx_to=None)")
+        for chunk in chunks:
+            if chunk.embedding is not None and len(chunk.embedding) != self.embed_dim:
+                raise StoreError(
+                    f"chunk {chunk.chunk_id} has an embedding of length {len(chunk.embedding)}, "
+                    f"expected {self.embed_dim}"
+                )
+        now = document.tx_from
+        with self._transaction() as cursor:
+            previous = self.get_current_document(document.path)
+            unchanged: dict[str, list[Chunk]] = {}
+            if previous is not None:
+                for old in self.get_chunks(previous.doc_id):
+                    unchanged.setdefault(old.text_hash, []).append(old)
+                self._close_version(cursor, previous, now)
+
+            stored: list[Chunk] = []
+            carried: dict[str, str] = {}
+            for chunk in chunks:
+                update: dict[str, Any] = {"doc_id": document.doc_id, "tx_from": now, "tx_to": None}
+                # Each old chunk is carried once, so repeated text maps one to one.
+                if matches := unchanged.get(chunk.text_hash):
+                    old = matches.pop(0)
+                    carried[chunk.chunk_id] = old.chunk_id
+                    if chunk.embedding is None:
+                        update["embedding"] = old.embedding
+                stored.append(chunk.model_copy(update=update))
+
+            cursor.execute(
+                "INSERT INTO documents (doc_id, source_id, path, content_hash, mtime, "
+                "tx_from, tx_to, metadata) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+                [
+                    document.doc_id,
+                    document.source_id,
+                    document.path,
+                    document.content_hash,
+                    document.mtime,
+                    now,
+                    json.dumps(document.model_dump(mode="json")["metadata"]),
+                ],
+            )
+            for chunk in stored:
+                cursor.execute(
+                    "INSERT INTO chunks (chunk_id, doc_id, ord, text, text_hash, start_offset, "
+                    "end_offset, page, heading, embedding, tx_from, tx_to) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    [
+                        chunk.chunk_id,
+                        chunk.doc_id,
+                        chunk.ord,
+                        chunk.text,
+                        chunk.text_hash,
+                        chunk.start_offset,
+                        chunk.end_offset,
+                        chunk.page,
+                        chunk.heading,
+                        chunk.embedding,
+                        chunk.tx_from,
+                    ],
+                )
+        return DocumentWrite(
+            document=document,
+            chunks=stored,
+            previous_doc_id=previous.doc_id if previous else None,
+            carried=carried,
+        )
+
+    def close_document(self, path: str) -> Document | None:
+        with self._transaction() as cursor:
+            current = self.get_current_document(path)
+            if current is None:
+                return None
+            now = self._clock.now()
+            self._close_version(cursor, current, now)
+        return current.model_copy(update={"tx_to": now})
+
+    def _close_version(
+        self, cursor: duckdb.DuckDBPyConnection, document: Document, at: datetime
+    ) -> None:
+        if at < document.tx_from:
+            raise StoreError(
+                f"cannot close {document.path} at {at.isoformat()}, before its current version "
+                f"began ({document.tx_from.isoformat()})"
+            )
+        cursor.execute("UPDATE documents SET tx_to = ? WHERE doc_id = ?", [at, document.doc_id])
+        cursor.execute(
+            "UPDATE chunks SET tx_to = ? WHERE doc_id = ? AND tx_to IS NULL",
+            [at, document.doc_id],
+        )
+
+    def get_document(self, doc_id: str) -> Document | None:
+        documents = self._documents("SELECT * FROM documents WHERE doc_id = ?", [doc_id])
+        return documents[0] if documents else None
+
+    def get_current_document(self, path: str) -> Document | None:
+        documents = self._documents(
+            "SELECT * FROM documents WHERE path = ? AND tx_to IS NULL", [path]
+        )
+        return documents[0] if documents else None
+
+    def list_current_documents(self, source_id: str | None = None) -> list[Document]:
+        return self._documents(
+            "SELECT * FROM documents WHERE tx_to IS NULL "
+            "AND (CAST(? AS TEXT) IS NULL OR source_id = ?) ORDER BY path",
+            [source_id, source_id],
+        )
+
+    def document_history(self, path: str) -> list[Document]:
+        return self._documents(
+            "SELECT * FROM documents WHERE path = ? ORDER BY tx_from, tx_to NULLS LAST, doc_id",
+            [path],
+        )
+
+    def _documents(self, sql: str, parameters: Sequence[Any]) -> list[Document]:
+        return [
+            Document.model_validate({**row, "metadata": json.loads(row["metadata"])})
+            for row in self._rows(sql, parameters)
+        ]
+
+    def get_chunk(self, chunk_id: str) -> Chunk | None:
+        chunks = self._chunks("SELECT * FROM chunks WHERE chunk_id = ?", [chunk_id])
+        return chunks[0] if chunks else None
+
+    def get_chunks(self, doc_id: str) -> list[Chunk]:
+        return self._chunks(
+            "SELECT * FROM chunks WHERE doc_id = ? ORDER BY ord, chunk_id", [doc_id]
+        )
+
+    def _chunks(self, sql: str, parameters: Sequence[Any]) -> list[Chunk]:
+        chunks = []
+        for row in self._rows(sql, parameters):
+            if row["embedding"] is not None:
+                row["embedding"] = list(row["embedding"])
+            chunks.append(Chunk.model_validate(row))
+        return chunks
+
+    # --- entities and aliases ------------------------------------------------
+
+    def add_entity(self, entity: Entity) -> Entity:
+        if entity.embedding is not None and len(entity.embedding) != self.embed_dim:
+            raise StoreError(
+                f"entity {entity.entity_id} has an embedding of length {len(entity.embedding)}, "
+                f"expected {self.embed_dim}"
+            )
+        with self._transaction() as cursor:
+            canonical_id = entity.canonical_id
+            if canonical_id != entity.entity_id:
+                canonical_id = self._require_entity(canonical_id).canonical_id
+            stored = entity.model_copy(
+                update={
+                    "norm_name": normalize_name(entity.norm_name),
+                    "canonical_id": canonical_id,
+                }
+            )
+            cursor.execute(
+                "INSERT INTO entities (entity_id, name, norm_name, type, embedding, "
+                "canonical_id, merged_into, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    stored.entity_id,
+                    stored.name,
+                    stored.norm_name,
+                    stored.type,
+                    stored.embedding,
+                    stored.canonical_id,
+                    stored.merged_into,
+                    stored.created_at,
+                    stored.updated_at,
+                ],
+            )
+        return stored
+
+    def get_entity(self, entity_id: str) -> Entity | None:
+        entities = self._entities("SELECT * FROM entities WHERE entity_id = ?", [entity_id])
+        return entities[0] if entities else None
+
+    def get_canonical_entity(self, entity_id: str) -> Entity | None:
+        entities = self._entities(
+            "SELECT c.* FROM entities e JOIN entities c ON c.entity_id = e.canonical_id "
+            "WHERE e.entity_id = ?",
+            [entity_id],
+        )
+        return entities[0] if entities else None
+
+    def list_entity_members(self, entity_id: str) -> list[Entity]:
+        return self._entities(
+            f"SELECT * FROM entities WHERE entity_id IN ({_GROUP}) "
+            "ORDER BY created_at, entity_id",
+            [entity_id],
+        )
+
+    def find_entities(self, name: str, *, type: str | None = None) -> list[Entity]:
+        norm = normalize_name(name)
+        return self._entities(
+            "SELECT * FROM entities WHERE entity_id IN ("
+            "SELECT canonical_id FROM entities WHERE norm_name = ? "
+            "UNION SELECT e.canonical_id FROM entity_aliases a "
+            "JOIN entities e ON e.entity_id = a.entity_id WHERE a.norm_alias = ?"
+            ") AND (CAST(? AS TEXT) IS NULL OR type = ?) ORDER BY created_at, entity_id",
+            [norm, norm, type, type],
+        )
+
+    def add_alias(self, alias: EntityAlias) -> None:
+        norm = normalize_name(alias.norm_alias)
+        with self._transaction() as cursor:
+            self._require_entity(alias.entity_id)
+            if self._rows(
+                "SELECT 1 FROM entity_aliases WHERE entity_id = ? AND norm_alias = ?",
+                [alias.entity_id, norm],
+            ):
+                return
+            cursor.execute(
+                "INSERT INTO entity_aliases (entity_id, alias, norm_alias, source, added_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [alias.entity_id, alias.alias, norm, alias.source.value, alias.added_at],
+            )
+
+    def list_aliases(self, entity_id: str) -> list[EntityAlias]:
+        rows = self._rows(
+            f"SELECT * FROM entity_aliases WHERE entity_id IN ({_GROUP}) "
+            "ORDER BY added_at, norm_alias, entity_id",
+            [entity_id],
+        )
+        return [EntityAlias.model_validate(row) for row in rows]
+
+    def _require_entity(self, entity_id: str) -> Entity:
+        entity = self.get_entity(entity_id)
+        if entity is None:
+            raise StoreError(f"unknown entity: {entity_id}")
+        return entity
+
+    def _entities(self, sql: str, parameters: Sequence[Any]) -> list[Entity]:
+        entities = []
+        for row in self._rows(sql, parameters):
+            if row["embedding"] is not None:
+                row["embedding"] = list(row["embedding"])
+            entities.append(Entity.model_validate(row))
+        return entities
+
+    # --- claims --------------------------------------------------------------
+
+    def insert_claim(self, claim: Claim, provenance: Sequence[Provenance] = ()) -> None:
+        if claim.tx_to is not None:
+            raise StoreError("a new claim version must be open (tx_to=None)")
+        if any(record.claim_id != claim.claim_id for record in provenance):
+            raise StoreError(f"provenance does not belong to claim {claim.claim_id}")
+        with self._transaction() as cursor:
+            for version in self.claim_history(claim.claim_id):
+                if version.tx_to is None:
+                    raise StoreError(
+                        f"claim {claim.claim_id} has a current version; use revise_claim"
+                    )
+                if version.tx_to > claim.tx_from:
+                    raise StoreError(f"claim {claim.claim_id}: versions must not overlap")
+            self._insert_version(cursor, claim)
+            for record in provenance:
+                self.add_provenance(record)
+
+    def _insert_version(self, cursor: duckdb.DuckDBPyConnection, claim: Claim) -> None:
+        for entity_id in (claim.subject_id, claim.object_entity_id):
+            if entity_id is not None:
+                self._require_entity(entity_id)
+        values = claim.model_dump()
+        values["valid_from_precision"] = claim.valid_from_precision.value
+        values["status"] = claim.status.value
+        cursor.execute(
+            f"INSERT INTO claims ({', '.join(_CLAIM_COLUMNS)}) "
+            f"VALUES ({', '.join('?' * len(_CLAIM_COLUMNS))})",
+            [values[column] for column in _CLAIM_COLUMNS],
+        )
+
+    def close_version(self, version_id: str) -> Claim:
+        with self._transaction() as cursor:
+            current = self.get_claim_version(version_id)
+            if current is None or current.tx_to is not None:
+                raise StoreError(f"not a current claim version: {version_id}")
+            now = self._clock.now()
+            if now < current.tx_from:
+                raise StoreError(
+                    f"cannot close {version_id} at {now.isoformat()}, before it began "
+                    f"({current.tx_from.isoformat()})"
+                )
+            cursor.execute("UPDATE claims SET tx_to = ? WHERE version_id = ?", [now, version_id])
+        return current.model_copy(update={"tx_to": now})
+
+    def revise_claim(self, version_id: str, changes: Mapping[str, Any]) -> Claim:
+        if fixed := _VERSION_FIELDS & changes.keys():
+            raise StoreError(f"a revision cannot set {', '.join(sorted(fixed))}")
+        with self._transaction() as cursor:
+            closed = self.close_version(version_id)
+            values = closed.model_dump(exclude={"version_id"})
+            values.update(consolidated=False)
+            values.update(changes)
+            values.update(tx_from=closed.tx_to, tx_to=None)
+            revised = Claim.model_validate(values)
+            self._insert_version(cursor, revised)
+        return revised
+
+    def get_claim(self, claim_id: str) -> Claim | None:
+        claims = self._claims(
+            "SELECT * FROM claims WHERE claim_id = ? AND tx_to IS NULL", [claim_id]
+        )
+        return claims[0] if claims else None
+
+    def get_claim_version(self, version_id: str) -> Claim | None:
+        claims = self._claims("SELECT * FROM claims WHERE version_id = ?", [version_id])
+        return claims[0] if claims else None
+
+    def claim_history(self, claim_id: str) -> list[Claim]:
+        return self._claims(
+            "SELECT * FROM claims WHERE claim_id = ? "
+            "ORDER BY tx_from, tx_to NULLS LAST, version_id",
+            [claim_id],
+        )
+
+    def list_claims(
+        self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
+    ) -> list[Claim]:
+        return self._claims(
+            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) "
+            "AND (CAST(? AS TEXT) IS NULL OR predicate = ?) AND (? OR tx_to IS NULL) "
+            "ORDER BY valid_from, tx_from, tx_to NULLS LAST, version_id",
+            [entity_id, predicate, predicate, include_history],
+        )
+
+    def find_active(self, key: ClaimKey) -> list[Claim]:
+        return self._claims(
+            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) AND predicate = ? "
+            "AND tx_to IS NULL AND valid_to IS NULL AND status = ? "
+            "ORDER BY valid_from, tx_from, version_id",
+            [key.subject_id, key.predicate, ClaimStatus.ACTIVE.value],
+        )
+
+    def list_unconsolidated_keys(self, *, limit: int | None = None) -> list[ClaimKey]:
+        sql = (
+            "SELECT e.canonical_id AS subject_id, c.predicate FROM claims c "
+            "JOIN entities e ON e.entity_id = c.subject_id "
+            "WHERE c.tx_to IS NULL AND NOT c.consolidated "
+            "GROUP BY e.canonical_id, c.predicate "
+            "ORDER BY min(c.tx_from), e.canonical_id, c.predicate"
+        )
+        return [ClaimKey(**row) for row in self._rows(*_limited(sql, [], limit))]
+
+    def mark_consolidated(self, version_ids: Sequence[str]) -> list[Claim]:
+        marked = []
+        with self._transaction():
+            for version_id in version_ids:
+                claim = self.get_claim_version(version_id)
+                if claim is None or claim.tx_to is not None or claim.consolidated:
+                    continue
+                marked.append(self.revise_claim(version_id, {"consolidated": True}))
+        return marked
+
+    def _claims(self, sql: str, parameters: Sequence[Any]) -> list[Claim]:
+        return [Claim.model_validate(row) for row in self._rows(sql, parameters)]
+
+    # --- provenance and links ------------------------------------------------
+
+    def add_provenance(self, provenance: Provenance) -> None:
+        with self._transaction() as cursor:
+            self._require_claim(provenance.claim_id)
+            chunk = self.get_chunk(provenance.chunk_id)
+            if chunk is None or chunk.doc_id != provenance.doc_id:
+                raise StoreError(
+                    f"document {provenance.doc_id} has no chunk {provenance.chunk_id}"
+                )
+            if provenance.live and self._rows(
+                "SELECT 1 FROM claim_provenance WHERE claim_id = ? AND chunk_id = ? AND live "
+                "AND start_offset IS NOT DISTINCT FROM CAST(? AS INTEGER) "
+                "AND end_offset IS NOT DISTINCT FROM CAST(? AS INTEGER)",
+                [
+                    provenance.claim_id,
+                    provenance.chunk_id,
+                    provenance.start_offset,
+                    provenance.end_offset,
+                ],
+            ):
+                return
+            cursor.execute(
+                "INSERT INTO claim_provenance (claim_id, chunk_id, doc_id, start_offset, "
+                "end_offset, quote, extractor_model, added_at, live) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    provenance.claim_id,
+                    provenance.chunk_id,
+                    provenance.doc_id,
+                    provenance.start_offset,
+                    provenance.end_offset,
+                    provenance.quote,
+                    provenance.extractor_model,
+                    provenance.added_at,
+                    provenance.live,
+                ],
+            )
+
+    def get_provenance(self, claim_id: str, *, live_only: bool = False) -> list[Provenance]:
+        return self._provenance("claim_id = ?", claim_id, live_only)
+
+    def get_chunk_provenance(self, chunk_id: str, *, live_only: bool = False) -> list[Provenance]:
+        return self._provenance("chunk_id = ?", chunk_id, live_only)
+
+    def _provenance(self, condition: str, value: str, live_only: bool) -> list[Provenance]:
+        rows = self._rows(
+            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "
+            "ORDER BY added_at, claim_id, chunk_id, start_offset",
+            [value, live_only],
+        )
+        return [Provenance.model_validate(row) for row in rows]
+
+    def retire_provenance(self, doc_id: str) -> list[str]:
+        with self._transaction() as cursor:
+            rows = self._rows(
+                "SELECT DISTINCT claim_id FROM claim_provenance WHERE doc_id = ? AND live "
+                "ORDER BY claim_id",
+                [doc_id],
+            )
+            cursor.execute(
+                "UPDATE claim_provenance SET live = false WHERE doc_id = ? AND live", [doc_id]
+            )
+        return [row["claim_id"] for row in rows]
+
+    def list_unsupported_claims(self) -> list[Claim]:
+        return self._claims(
+            "SELECT * FROM claims c WHERE c.tx_to IS NULL AND c.status <> ? AND NOT EXISTS ("
+            "SELECT 1 FROM claim_provenance p WHERE p.claim_id = c.claim_id AND p.live"
+            ") ORDER BY c.tx_from, c.claim_id",
+            [ClaimStatus.RETRACTED.value],
+        )
+
+    def add_claim_link(self, link: ClaimLink) -> None:
+        with self._transaction() as cursor:
+            self._require_claim(link.from_claim_id)
+            self._require_claim(link.to_claim_id)
+            parameters = [link.from_claim_id, link.to_claim_id, link.kind.value]
+            if self._rows(
+                "SELECT 1 FROM claim_links "
+                "WHERE from_claim_id = ? AND to_claim_id = ? AND kind = ?",
+                parameters,
+            ):
+                return
+            cursor.execute(
+                "INSERT INTO claim_links (from_claim_id, to_claim_id, kind, tx_from) "
+                "VALUES (?, ?, ?, ?)",
+                [*parameters, link.tx_from],
+            )
+
+    def get_claim_links(self, claim_id: str, *, kind: LinkKind | None = None) -> list[ClaimLink]:
+        value = None if kind is None else kind.value
+        rows = self._rows(
+            "SELECT * FROM claim_links WHERE (from_claim_id = ? OR to_claim_id = ?) "
+            "AND (CAST(? AS TEXT) IS NULL OR kind = ?) "
+            "ORDER BY tx_from, from_claim_id, to_claim_id",
+            [claim_id, claim_id, value, value],
+        )
+        return [ClaimLink.model_validate(row) for row in rows]
+
+    def _require_claim(self, claim_id: str) -> None:
+        if not self._rows("SELECT 1 FROM claims WHERE claim_id = ? LIMIT 1", [claim_id]):
+            raise StoreError(f"unknown claim: {claim_id}")
+
+    # --- vector search -------------------------------------------------------
+
+    def search_chunks(
+        self, vec: Sequence[float], k: int, *, include_history: bool = False
+    ) -> list[ChunkHit]:
+        query = self._query_vector(vec)
+        if query is None:
+            return []
+        sql = (
+            "SELECT * FROM (SELECT *, "
+            f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
+            "FROM chunks WHERE embedding IS NOT NULL AND (? OR tx_to IS NULL)) "
+            "WHERE NOT isnan(score) ORDER BY score DESC, chunk_id"
+        )
+        hits = []
+        for row in self._rows(*_limited(sql, [query, include_history], k)):
+            score = row.pop("score")
+            row["embedding"] = list(row["embedding"])
+            hits.append(ChunkHit(Chunk.model_validate(row), score))
+        return hits
+
+    def search_entities(self, vec: Sequence[float], k: int) -> list[EntityHit]:
+        query = self._query_vector(vec)
+        if query is None:
+            return []
+        sql = (
+            "SELECT c.*, best.score FROM ("
+            "SELECT canonical_id, max(score) AS score FROM (SELECT canonical_id, "
+            f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
+            "FROM entities WHERE embedding IS NOT NULL) "
+            "WHERE NOT isnan(score) GROUP BY canonical_id"
+            ") best JOIN entities c ON c.entity_id = best.canonical_id "
+            "ORDER BY best.score DESC, c.entity_id"
+        )
+        hits = []
+        for row in self._rows(*_limited(sql, [query], k)):
+            score = row.pop("score")
+            # The canonical entity may have none: a merged member can be what matched.
+            if row["embedding"] is not None:
+                row["embedding"] = list(row["embedding"])
+            hits.append(EntityHit(Entity.model_validate(row), score))
+        return hits
+
+    def _query_vector(self, vec: Sequence[float]) -> list[float] | None:
+        """``vec`` checked and scaled to unit length, or ``None`` if it is all zeros."""
+        try:
+            array = np.asarray(vec, dtype=np.float64)
+        except (TypeError, ValueError) as error:
+            raise StoreError(f"the query vector must be a sequence of numbers: {error}") from error
+        if array.shape != (self.embed_dim,):
+            raise StoreError(
+                f"the query vector has shape {array.shape}, expected ({self.embed_dim},): "
+                f"the database holds {self.embed_dim}-dimensional {self.embed_model_id!r} vectors"
+            )
+        if not np.isfinite(array).all():
+            raise StoreError("the query vector must contain only finite values")
+        largest = np.abs(array).max()
+        if largest == 0:
+            return None
+        # Divided by the largest value first, so that the norm cannot overflow or underflow.
+        array = array / largest
+        return (array / np.linalg.norm(array)).tolist()
+
+    # --- logs and runs -------------------------------------------------------
+
+    def log_ingest(self, entry: IngestLogEntry) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(
+                'INSERT INTO ingest_log (id, path, event, status, detail, "at") '
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [entry.id, entry.path, entry.event, entry.status, entry.detail, entry.at],
+            )
+
+    def list_ingest_log(
+        self, path: str | None = None, *, limit: int | None = None
+    ) -> list[IngestLogEntry]:
+        sql = (
+            "SELECT * FROM ingest_log WHERE CAST(? AS TEXT) IS NULL OR path = ? "
+            'ORDER BY "at" DESC, id DESC'
+        )
+        rows = self._rows(*_limited(sql, [path, path], limit))
+        return [IngestLogEntry.model_validate(row) for row in rows]
+
+    def save_gardener_run(self, run: GardenerRun) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO gardener_runs (run_id, job, started_at, finished_at, stats, error) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET "
+                "job = excluded.job, started_at = excluded.started_at, "
+                "finished_at = excluded.finished_at, stats = excluded.stats, "
+                "error = excluded.error",
+                [
+                    run.run_id,
+                    run.job,
+                    run.started_at,
+                    run.finished_at,
+                    json.dumps(run.model_dump(mode="json")["stats"]),
+                    run.error,
+                ],
+            )
+
+    def list_gardener_runs(
+        self, job: str | None = None, *, limit: int | None = None
+    ) -> list[GardenerRun]:
+        sql = (
+            "SELECT * FROM gardener_runs WHERE CAST(? AS TEXT) IS NULL OR job = ? "
+            "ORDER BY started_at DESC, run_id DESC"
+        )
+        rows = self._rows(*_limited(sql, [job, job], limit))
+        return [
+            GardenerRun.model_validate({**row, "stats": json.loads(row["stats"])}) for row in rows
+        ]
+
+    def add_run(self, manifest: RunManifest) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO runs (run_id, started_at, manifest) VALUES (?, ?, ?)",
+                [manifest.run_id, manifest.started_at, manifest.model_dump_json()],
+            )
+
+    def get_run(self, run_id: str) -> RunManifest | None:
+        rows = self._rows("SELECT manifest FROM runs WHERE run_id = ?", [run_id])
+        return RunManifest.model_validate_json(rows[0]["manifest"]) if rows else None
+
+
+def _connect(database: str) -> duckdb.DuckDBPyConnection:
+    try:
+        if database != MEMORY:
+            Path(database).parent.mkdir(parents=True, exist_ok=True)
+        return duckdb.connect(database)
+    except (OSError, duckdb.Error) as error:
+        if "lock" in str(error).lower():
+            raise StoreError(
+                f"database {database} is in use by another process (is `agentmem serve` running?)"
+            ) from error
+        raise StoreError(f"cannot open database {database}: {error}") from error
+
+
+def _limited(sql: str, parameters: list[Any], limit: int | None) -> tuple[str, list[Any]]:
+    if limit is None:
+        return sql, parameters
+    if limit < 0:
+        raise ValueError("limit must not be negative")
+    return f"{sql} LIMIT ?", [*parameters, limit]

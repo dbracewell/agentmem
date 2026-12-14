@@ -1,3 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# AgentMem local data
+.agentmem/
+eval/data/
+
 # Mozart
 .worktrees/
 .mozart/index.sqlite*

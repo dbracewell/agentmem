@@ -1,0 +1,282 @@
+"""The persistence interface (architecture §4.4). Implementations live next to it.
+
+Later stories add methods to ``Store``; existing signatures do not change.
+"""
+
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple, Protocol
+
+from agentmem.config import RunManifest
+from agentmem.models import (
+    Chunk,
+    Claim,
+    ClaimLink,
+    Document,
+    Entity,
+    EntityAlias,
+    GardenerRun,
+    IngestLogEntry,
+    LinkKind,
+    Model,
+    Provenance,
+    Source,
+)
+
+
+class StoreError(RuntimeError):
+    """The store could not be opened or an operation on it failed."""
+
+
+class EmbeddingMismatchError(StoreError):
+    """The database was built with a different embedding model or dimension."""
+
+
+class DocumentWrite(Model):
+    """What ``put_document`` stored."""
+
+    document: Document
+    chunks: list[Chunk]
+    previous_doc_id: str | None = None
+    carried: dict[str, str] = {}
+    """``new chunk_id -> previous chunk_id`` for chunks whose ``text_hash`` did not change."""
+
+
+class ClaimKey(NamedTuple):
+    """What claims can conflict on. ``subject_id`` stands for every entity merged with it."""
+
+    subject_id: str
+    predicate: str
+
+
+class ChunkHit(NamedTuple):
+    """A chunk found by vector search; ``score`` is its cosine similarity to the query."""
+
+    chunk: Chunk
+    score: float
+
+
+class EntityHit(NamedTuple):
+    """A canonical entity found by vector search; ``score`` is that of its closest member."""
+
+    entity: Entity
+    score: float
+
+
+class Store(Protocol):
+    """The only persistence API. Writes are safe to call from several threads."""
+
+    def close(self) -> None: ...
+
+    # --- meta ----------------------------------------------------------------
+
+    def get_meta(self, key: str) -> str | None: ...
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Set a value. Keys that describe the schema and embeddings are read-only."""
+        ...
+
+    # --- sources -------------------------------------------------------------
+
+    def add_source(self, source: Source) -> None: ...
+
+    def get_source(self, source_id: str) -> Source | None: ...
+
+    def list_sources(self) -> list[Source]: ...
+
+    # --- documents and chunks ------------------------------------------------
+
+    def put_document(self, document: Document, chunks: Sequence[Chunk]) -> DocumentWrite:
+        """Store a new version of ``document.path``.
+
+        The current version and its chunks, if any, are closed at ``document.tx_from``.
+        A chunk without an embedding takes the one of an unchanged previous chunk.
+        """
+        ...
+
+    def close_document(self, path: str) -> Document | None:
+        """Close the current version of ``path`` and its chunks (the file was deleted).
+
+        Return the closed version, or ``None`` if there is no current one.
+        """
+        ...
+
+    def get_document(self, doc_id: str) -> Document | None: ...
+
+    def get_current_document(self, path: str) -> Document | None: ...
+
+    def list_current_documents(self, source_id: str | None = None) -> list[Document]: ...
+
+    def document_history(self, path: str) -> list[Document]:
+        """All versions of ``path``, oldest first."""
+        ...
+
+    def get_chunk(self, chunk_id: str) -> Chunk | None: ...
+
+    def get_chunks(self, doc_id: str) -> list[Chunk]:
+        """The chunks of one document version, current or closed, ordered by ``ord``."""
+        ...
+
+    # --- entities and aliases ------------------------------------------------
+
+    def add_entity(self, entity: Entity) -> Entity:
+        """Store a new entity and return it as stored.
+
+        ``norm_name`` is passed through ``normalize_name``, and a ``canonical_id`` naming
+        another (existing) entity is flattened to that entity's canonical one.
+        """
+        ...
+
+    def get_entity(self, entity_id: str) -> Entity | None:
+        """This entity's own row, whether or not it was merged into another."""
+        ...
+
+    def get_canonical_entity(self, entity_id: str) -> Entity | None:
+        """The entity that ``entity_id`` is read as, through ``canonical_id``."""
+        ...
+
+    def list_entity_members(self, entity_id: str) -> list[Entity]:
+        """All entities sharing the ``canonical_id`` of ``entity_id``, itself included."""
+        ...
+
+    def find_entities(self, name: str, *, type: str | None = None) -> list[Entity]:
+        """Canonical entities with a member whose name or alias matches ``name``.
+
+        Both sides are compared in normalized form. ``type`` filters the canonical entity.
+        """
+        ...
+
+    def add_alias(self, alias: EntityAlias) -> None:
+        """Add an alias. One whose normalized form the entity already has is ignored."""
+        ...
+
+    def list_aliases(self, entity_id: str) -> list[EntityAlias]:
+        """Aliases of all entities sharing the ``canonical_id`` of ``entity_id``."""
+        ...
+
+    # --- claims --------------------------------------------------------------
+    # Claim rows are immutable versions (ADR-0002): only ``tx_to`` is ever updated.
+
+    def insert_claim(self, claim: Claim, provenance: Sequence[Provenance] = ()) -> None:
+        """Store an open version of a claim that has no open version, with its provenance."""
+        ...
+
+    def close_version(self, version_id: str) -> Claim:
+        """Set ``tx_to`` of a current version to now and return the closed row."""
+        ...
+
+    def revise_claim(self, version_id: str, changes: Mapping[str, Any]) -> Claim:
+        """Change a claim: close ``version_id`` and insert its successor atomically.
+
+        The successor has the same ``claim_id`` and the values of the old row updated with
+        ``changes``, except that ``consolidated`` is false unless given. Raise ``StoreError``
+        if ``version_id`` is not current, so that a concurrent change is not overwritten.
+        """
+        ...
+
+    def get_claim(self, claim_id: str) -> Claim | None:
+        """The current version (``tx_to`` is ``None``) of a claim."""
+        ...
+
+    def get_claim_version(self, version_id: str) -> Claim | None: ...
+
+    def claim_history(self, claim_id: str) -> list[Claim]:
+        """All versions of a claim, oldest first."""
+        ...
+
+    def list_claims(
+        self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
+    ) -> list[Claim]:
+        """Claims whose subject shares the ``canonical_id`` of ``entity_id``.
+
+        Current versions of any status, or every version with ``include_history``,
+        ordered by ``valid_from``.
+        """
+        ...
+
+    def find_active(self, key: ClaimKey) -> list[Claim]:
+        """The claims of ``key`` in the current state: open, valid now and ``active``."""
+        ...
+
+    def list_unconsolidated_keys(self, *, limit: int | None = None) -> list[ClaimKey]:
+        """Keys (with canonical subjects) of unconsolidated current claims, oldest first."""
+        ...
+
+    def mark_consolidated(self, version_ids: Sequence[str]) -> list[Claim]:
+        """Give each of these versions a consolidated successor and return the successors.
+
+        Versions that are no longer current or are already consolidated are skipped.
+        """
+        ...
+
+    # --- provenance and links ------------------------------------------------
+
+    def add_provenance(self, provenance: Provenance) -> None:
+        """Record where a claim came from. An identical live record is not repeated."""
+        ...
+
+    def get_provenance(self, claim_id: str, *, live_only: bool = False) -> list[Provenance]: ...
+
+    def get_chunk_provenance(self, chunk_id: str, *, live_only: bool = False) -> list[Provenance]:
+        """Provenance records that point at one chunk."""
+        ...
+
+    def retire_provenance(self, doc_id: str) -> list[str]:
+        """Mark the provenance of a document version not live; return the claims affected."""
+        ...
+
+    def list_unsupported_claims(self) -> list[Claim]:
+        """Current claims, not yet retracted, that have no live provenance."""
+        ...
+
+    def add_claim_link(self, link: ClaimLink) -> None:
+        """Link two stored claims. An existing link of the same kind is not repeated."""
+        ...
+
+    def get_claim_links(self, claim_id: str, *, kind: LinkKind | None = None) -> list[ClaimLink]:
+        """Links from or to ``claim_id``."""
+        ...
+
+    # --- vector search -------------------------------------------------------
+    # A query vector needs the store's embedding dimension and finite values, or ``StoreError``
+    # is raised. A zero vector is similar to nothing, so it finds nothing, and rows without a
+    # usable embedding are never returned. A negative ``k`` raises ``ValueError``.
+
+    def search_chunks(
+        self, vec: Sequence[float], k: int, *, include_history: bool = False
+    ) -> list[ChunkHit]:
+        """The ``k`` chunks most similar to ``vec``, best first.
+
+        Only current chunks (``tx_to`` is ``None``) unless ``include_history``.
+        """
+        ...
+
+    def search_entities(self, vec: Sequence[float], k: int) -> list[EntityHit]:
+        """The ``k`` canonical entities most similar to ``vec``, best first.
+
+        Each appears once, scored by the closest embedding among the entities merged with it.
+        """
+        ...
+
+    # --- logs and runs -------------------------------------------------------
+
+    def log_ingest(self, entry: IngestLogEntry) -> None: ...
+
+    def list_ingest_log(
+        self, path: str | None = None, *, limit: int | None = None
+    ) -> list[IngestLogEntry]:
+        """Log entries, newest first."""
+        ...
+
+    def save_gardener_run(self, run: GardenerRun) -> None:
+        """Insert the run, or update it if its ``run_id`` is already stored."""
+        ...
+
+    def list_gardener_runs(
+        self, job: str | None = None, *, limit: int | None = None
+    ) -> list[GardenerRun]:
+        """Gardener runs, newest first."""
+        ...
+
+    def add_run(self, manifest: RunManifest) -> None: ...
+
+    def get_run(self, run_id: str) -> RunManifest | None: ...

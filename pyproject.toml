@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentmem"
+dynamic = ["version"]
+description = "Local-first bitemporal knowledge graph and memory daemon for agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=1.1",
+    "httpx",
+    "mcp>=1.2,<2",  # 2.x removes mcp.server.fastmcp
+    "networkx",
+    "numpy",
+    "pydantic>=2",
+    "pypdf",
+    "watchdog",
+]
+
+[project.optional-dependencies]
+embed = ["fastembed"]
+dev = ["pytest", "pytest-timeout", "ruff"]
+
+[project.scripts]
+agentmem = "agentmem.cli:main"
+
+[tool.hatch.version]
+path = "src/agentmem/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentmem"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# importlib mode lets tests/<pkg>/ directories reuse file names without __init__.py files.
+addopts = "-m 'not model and not bench' --import-mode=importlib --strict-markers"
+timeout = 120
+markers = [
+    "model: needs a real local model or model endpoint (deselected by default)",
+    "bench: needs downloaded benchmark datasets (deselected by default)",
+    "integration: slower test that crosses process or component boundaries",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
