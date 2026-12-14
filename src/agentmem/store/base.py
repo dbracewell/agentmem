@@ -3,11 +3,24 @@
 Later stories add methods to ``Store``; existing signatures do not change.
 """
 
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple, Protocol
 
 from agentmem.config import RunManifest
-from agentmem.models import Chunk, Document, GardenerRun, IngestLogEntry, Model, Source
+from agentmem.models import (
+    Chunk,
+    Claim,
+    ClaimLink,
+    Document,
+    Entity,
+    EntityAlias,
+    GardenerRun,
+    IngestLogEntry,
+    LinkKind,
+    Model,
+    Provenance,
+    Source,
+)
 
 
 class StoreError(RuntimeError):
@@ -26,6 +39,13 @@ class DocumentWrite(Model):
     previous_doc_id: str | None = None
     carried: dict[str, str] = {}
     """``new chunk_id -> previous chunk_id`` for chunks whose ``text_hash`` did not change."""
+
+
+class ClaimKey(NamedTuple):
+    """What claims can conflict on. ``subject_id`` stands for every entity merged with it."""
+
+    subject_id: str
+    predicate: str
 
 
 class Store(Protocol):
@@ -80,6 +100,126 @@ class Store(Protocol):
 
     def get_chunks(self, doc_id: str) -> list[Chunk]:
         """The chunks of one document version, current or closed, ordered by ``ord``."""
+        ...
+
+    # --- entities and aliases ------------------------------------------------
+
+    def add_entity(self, entity: Entity) -> Entity:
+        """Store a new entity and return it as stored.
+
+        ``norm_name`` is passed through ``normalize_name``, and a ``canonical_id`` naming
+        another (existing) entity is flattened to that entity's canonical one.
+        """
+        ...
+
+    def get_entity(self, entity_id: str) -> Entity | None:
+        """This entity's own row, whether or not it was merged into another."""
+        ...
+
+    def get_canonical_entity(self, entity_id: str) -> Entity | None:
+        """The entity that ``entity_id`` is read as, through ``canonical_id``."""
+        ...
+
+    def list_entity_members(self, entity_id: str) -> list[Entity]:
+        """All entities sharing the ``canonical_id`` of ``entity_id``, itself included."""
+        ...
+
+    def find_entities(self, name: str, *, type: str | None = None) -> list[Entity]:
+        """Canonical entities with a member whose name or alias matches ``name``.
+
+        Both sides are compared in normalized form. ``type`` filters the canonical entity.
+        """
+        ...
+
+    def add_alias(self, alias: EntityAlias) -> None:
+        """Add an alias. One whose normalized form the entity already has is ignored."""
+        ...
+
+    def list_aliases(self, entity_id: str) -> list[EntityAlias]:
+        """Aliases of all entities sharing the ``canonical_id`` of ``entity_id``."""
+        ...
+
+    # --- claims --------------------------------------------------------------
+    # Claim rows are immutable versions (ADR-0002): only ``tx_to`` is ever updated.
+
+    def insert_claim(self, claim: Claim, provenance: Sequence[Provenance] = ()) -> None:
+        """Store an open version of a claim that has no open version, with its provenance."""
+        ...
+
+    def close_version(self, version_id: str) -> Claim:
+        """Set ``tx_to`` of a current version to now and return the closed row."""
+        ...
+
+    def revise_claim(self, version_id: str, changes: Mapping[str, Any]) -> Claim:
+        """Change a claim: close ``version_id`` and insert its successor atomically.
+
+        The successor has the same ``claim_id`` and the values of the old row updated with
+        ``changes``, except that ``consolidated`` is false unless given. Raise ``StoreError``
+        if ``version_id`` is not current, so that a concurrent change is not overwritten.
+        """
+        ...
+
+    def get_claim(self, claim_id: str) -> Claim | None:
+        """The current version (``tx_to`` is ``None``) of a claim."""
+        ...
+
+    def get_claim_version(self, version_id: str) -> Claim | None: ...
+
+    def claim_history(self, claim_id: str) -> list[Claim]:
+        """All versions of a claim, oldest first."""
+        ...
+
+    def list_claims(
+        self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
+    ) -> list[Claim]:
+        """Claims whose subject shares the ``canonical_id`` of ``entity_id``.
+
+        Current versions of any status, or every version with ``include_history``,
+        ordered by ``valid_from``.
+        """
+        ...
+
+    def find_active(self, key: ClaimKey) -> list[Claim]:
+        """The claims of ``key`` in the current state: open, valid now and ``active``."""
+        ...
+
+    def list_unconsolidated_keys(self, *, limit: int | None = None) -> list[ClaimKey]:
+        """Keys (with canonical subjects) of unconsolidated current claims, oldest first."""
+        ...
+
+    def mark_consolidated(self, version_ids: Sequence[str]) -> list[Claim]:
+        """Give each of these versions a consolidated successor and return the successors.
+
+        Versions that are no longer current or are already consolidated are skipped.
+        """
+        ...
+
+    # --- provenance and links ------------------------------------------------
+
+    def add_provenance(self, provenance: Provenance) -> None:
+        """Record where a claim came from. An identical live record is not repeated."""
+        ...
+
+    def get_provenance(self, claim_id: str, *, live_only: bool = False) -> list[Provenance]: ...
+
+    def get_chunk_provenance(self, chunk_id: str, *, live_only: bool = False) -> list[Provenance]:
+        """Provenance records that point at one chunk."""
+        ...
+
+    def retire_provenance(self, doc_id: str) -> list[str]:
+        """Mark the provenance of a document version not live; return the claims affected."""
+        ...
+
+    def list_unsupported_claims(self) -> list[Claim]:
+        """Current claims, not yet retracted, that have no live provenance."""
+        ...
+
+    def add_claim_link(self, link: ClaimLink) -> None:
+        """Link two stored claims. An existing link of the same kind is not repeated."""
+        ...
+
+    def get_claim_links(self, claim_id: str, *, kind: LinkKind | None = None) -> list[ClaimLink]:
+        """Links from or to ``claim_id``."""
         ...
 
     # --- logs and runs -------------------------------------------------------
