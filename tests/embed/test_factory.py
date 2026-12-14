@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import types
 
@@ -44,10 +45,27 @@ def settings(**embedding) -> Settings:
 
 
 def test_selects_hashing_with_the_configured_dim(no_fastembed):
-    embedder = create_embedder(settings(provider="hashing", dim=32))
+    embedder = create_embedder(settings(provider="hashing", model="ignored-model", dim=32))
 
     assert isinstance(embedder, HashingEmbedder)
     assert embedder.dim == 32
+    assert embedder.model_id == "hashing-v1"
+
+
+def test_fastembed_is_imported_lazily():
+    code = (
+        "import sys;"
+        "import agentmem.embed.base;"
+        "import agentmem.embed.hashing;"
+        "import agentmem.embed.fastembed_embedder;"
+        "import agentmem.embed.factory;"
+        "from agentmem.config import Settings;"
+        "agentmem.embed.factory.create_embedder("
+        "Settings.model_validate({'embedding': {'provider': 'hashing'}})"
+        ");"
+        "assert 'fastembed' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_selects_fastembed_by_default(fake_fastembed):
@@ -56,11 +74,21 @@ def test_selects_fastembed_by_default(fake_fastembed):
     assert isinstance(embedder, FastEmbedEmbedder)
     assert embedder.model_id == "BAAI/bge-small-en-v1.5"
     assert embedder.dim == 384
-    vectors = embedder.embed(["a", "b"])
+    vectors = embedder.embed(("a", "b"))
     assert vectors.shape == (2, 384)
     assert vectors.dtype == np.float32
     assert np.linalg.norm(vectors, axis=1) == pytest.approx(1.0)
-    assert embedder.embed([]).shape == (0, 384)
+    empty = embedder.embed([])
+    assert empty.shape == (0, 384)
+    assert empty.dtype == np.float32
+
+
+def test_fastembed_model_lookup_is_case_insensitive(fake_fastembed):
+    embedder = create_embedder(settings(provider="fastembed", model="baai/bge-small-en-v1.5"))
+
+    assert isinstance(embedder, FastEmbedEmbedder)
+    assert embedder.model_id == "baai/bge-small-en-v1.5"
+    assert embedder.dim == 384
 
 
 def test_missing_extra_is_named(no_fastembed):
