@@ -188,6 +188,108 @@ def test_example_file_is_valid_and_shows_the_defaults():
     with EXAMPLE.open("rb") as handle:
         data = tomllib.load(handle)
     settings = load_settings(EXAMPLE, env={})
+    assert settings.sources[0].path == Path.home() / "notes"
     assert settings.sources[0].kind is SourceKind.MARKDOWN
     assert settings.model_copy(update={"sources": []}) == Settings()
     assert set(data) == set(Settings.model_fields)
+
+
+def test_deep_nested_precedence_preserves_sibling_keys(tmp_path):
+    path = write(
+        tmp_path,
+        '[models.extraction]\nmodel = "from-file"\ntimeout_seconds = 15\nmax_tokens = 256\n',
+    )
+    settings = load_settings(
+        path,
+        env={
+            "AGENTMEM_MODELS__EXTRACTION__TIMEOUT_SECONDS": "30",
+            "AGENTMEM_MODELS__EXTRACTION__MAX_TOKENS": "512",
+        },
+        overrides={"models": {"extraction": {"max_tokens": 2048}}},
+    )
+    assert settings.models.extraction.model == "from-file"
+    assert settings.models.extraction.timeout_seconds == 30.0
+    assert settings.models.extraction.max_tokens == 2048
+    assert settings.models.extraction.base_url == "http://localhost:8080/v1"
+
+
+def test_falsy_overrides_and_empty_list_replace_lower_layers(tmp_path):
+    path = write(
+        tmp_path,
+        "seed = 7\n"
+        '[[sources]]\npath = "/from-file"\n'
+        "[ablation]\ndisable_gardener = true\n"
+        "[gardener]\nidle_seconds = 10\n",
+    )
+    settings = load_settings(
+        path,
+        env={"AGENTMEM_DECAY__ENABLED": "true"},
+        overrides={
+            "seed": 0,
+            "sources": [],
+            "ablation": {"disable_gardener": False},
+            "gardener": {"idle_seconds": 0},
+            "decay": {"enabled": False},
+        },
+    )
+    assert settings.seed == 0
+    assert settings.sources == []
+    assert settings.ablation.disable_gardener is False
+    assert settings.gardener.idle_seconds == 0.0
+    assert settings.decay.enabled is False
+
+
+def test_env_whole_table_json_merges_with_nested_key():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION": '{"model": "from-json", "max_tokens": 512}',
+        "AGENTMEM_MODELS__EXTRACTION__MAX_TOKENS": "256",
+    }
+    settings = load_settings(env=env)
+    assert settings.models.extraction.model == "from-json"
+    assert settings.models.extraction.max_tokens == 256
+
+
+def test_default_config_file_in_cwd_participates_in_precedence_and_validation(tmp_path):
+    write(tmp_path, "seed = 10\n[decay]\nhalf_life_days = 45\n")
+    settings = load_settings(env={"AGENTMEM_SEED": "20"}, overrides={"decay": {"enabled": True}})
+    assert settings.seed == 20
+    assert settings.decay.half_life_days == 45.0
+    assert settings.decay.enabled is True
+
+    write(tmp_path, "seed = ")
+    with pytest.raises(ConfigError, match="not valid TOML"):
+        load_settings(env={})
+
+
+def test_frontier_api_key_excluded_from_hash_and_repr():
+    without_key = load_settings(env={}, overrides={"models": {"frontier": {"model": "big"}}})
+    with_key = load_settings(
+        env={},
+        overrides={"models": {"frontier": {"model": "big", "api_key": "sk-frontier"}}},
+    )
+    assert with_key.config_hash() == without_key.config_hash()
+    assert "sk-frontier" not in repr(with_key)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "key"),
+    [
+        ({"resolver": {"lexical_threshold": float("nan")}}, "resolver.lexical_threshold"),
+        ({"ingest": {"debounce_seconds": float("nan")}}, "ingest.debounce_seconds"),
+        ({"models": {"extraction": {"temperature": -0.1}}}, "models.extraction.temperature"),
+        ({"models": {"extraction": {"model": ""}}}, "models.extraction.model"),
+        ({"embedding": {"dim": 0}}, "embedding.dim"),
+        ({"max_observation_chars": 0}, "max_observation_chars"),
+    ],
+)
+def test_invalid_boundary_and_nan_values_are_rejected(overrides, key):
+    with pytest.raises(ConfigError, match=rf"(?m)^  {key}: "):
+        load_settings(env={}, overrides=overrides)
+
+
+def test_run_manifest_rejects_naive_iso_string_and_converts_to_utc():
+    fields = {"run_id": "run_1", "config_hash": "h", "flags": Settings().ablation}
+    with pytest.raises(ValidationError):
+        RunManifest(started_at="2025-01-01T00:00:00", **fields)
+    manifest = RunManifest(started_at="2025-01-01T02:00:00+02:00", **fields)
+    assert manifest.started_at == datetime(2025, 1, 1, tzinfo=UTC)

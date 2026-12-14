@@ -24,7 +24,7 @@ def datetime_fields():
 
 @pytest.mark.parametrize(("model", "name"), list(datetime_fields()))
 def test_every_datetime_field_rejects_naive_values(model: type[BaseModel], name: str):
-    for value in (NAIVE, "2025-01-01T00:00:00"):
+    for value in (NAIVE, "2025-01-01T00:00:00", "2025-01-01"):
         with pytest.raises(ValidationError) as caught:
             model.model_validate({name: value})
         errors = {error["loc"]: error["type"] for error in caught.value.errors()}
@@ -181,3 +181,61 @@ def test_all_models_forbid_extra_fields():
     assert models.GraphStats().model_config["extra"] == "forbid"
     for model in ALL_MODELS:
         assert model.model_config.get("extra") == "forbid", model.__name__
+
+
+def test_claim_rejects_nan_inf_and_negative_confidence():
+    for bad in (float("nan"), float("inf"), -0.01):
+        with pytest.raises(ValidationError):
+            make_claim(confidence=bad)
+
+
+def test_claim_assignment_enforces_cross_field_invariants():
+    claim = make_claim()
+    with pytest.raises(ValidationError):
+        claim.object_literal = None
+    with pytest.raises(ValidationError):
+        claim.valid_to = AWARE - timedelta(seconds=1)
+
+
+def test_domain_and_result_models_construct_and_round_trip():
+    src = models.Source(root_path="/notes", kind="markdown", added_at=AWARE)
+    assert src.source_id.startswith("src_")
+    alias = models.EntityAlias(entity_id="ent_1", alias="Ada", norm_alias="ada", added_at=AWARE)
+    assert alias.source is models.AliasSource.EXTRACTED
+    link = models.ClaimLink(
+        from_claim_id="clm_1",
+        to_claim_id="clm_2",
+        kind="SUPERSEDED_BY",
+        tx_from=AWARE,
+    )
+    assert link.kind is models.LinkKind.SUPERSEDED_BY
+    community = models.Community(
+        member_ids=["ent_1"],
+        summary="summary",
+        summary_model="qwen",
+        member_hash="abc",
+        updated_at=AWARE,
+    )
+    assert community.community_id.startswith("com_")
+    run = models.GardenerRun(job="dedup", started_at=AWARE)
+    report = models.GardenerReport(runs=[run])
+    assert models.GardenerReport.model_validate_json(report.model_dump_json()) == report
+    log_entry = models.IngestLogEntry(path="a.md", event="ingest", status="ok", at=AWARE)
+    assert log_entry.id.startswith("log_")
+    loaded = models.LoadedFile(
+        path="a.pdf",
+        kind="pdf",
+        text="hello",
+        mtime=AWARE,
+        pages=[models.PageSpan(page=1, start_offset=0, end_offset=5)],
+    )
+    assert models.LoadedFile.model_validate_json(loaded.model_dump_json()) == loaded
+    ingest_report = models.IngestReport(
+        files_ingested=1,
+        errors=[models.IngestError(path="b.md", message="boom")],
+    )
+    assert ingest_report.files_ingested == 1
+    obs = models.ObservationResult(observation_id="obs_1", claims_added=2)
+    assert obs.claims_added == 2
+    timeline = models.Timeline(subject="Ada", canonical_name="Ada Lovelace", aliases=["Ada"])
+    assert models.Timeline.model_validate_json(timeline.model_dump_json()) == timeline
