@@ -3,6 +3,12 @@ from datetime import UTC, datetime
 import pytest
 
 from agentmem.clock import FixedClock
+from agentmem.embed.hashing import HashingEmbedder
+
+
+@pytest.fixture
+def hashing_embedder() -> HashingEmbedder:
+    return HashingEmbedder()
 
 
 @pytest.fixture
