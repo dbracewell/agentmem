@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from agentmem.cli import main
@@ -55,6 +57,40 @@ def test_list_then_undo(config, capsys):
 def test_undo_unknown_id_exits_1(config, capsys):
     assert main(["--config", config, "merges", "undo", "mrg_nope"]) == 1
     assert "unknown merge mrg_nope" in capsys.readouterr().err
+
+
+def test_undo_restores_the_entities(config, tmp_path, capsys):
+    assert main(["--config", config, "garden", "--job", "dedup"]) == 0
+    capsys.readouterr()
+    assert main(["--config", config, "merges", "list"]) == 0
+    out = capsys.readouterr().out.strip()
+    merge_id = out.split()[0]
+    winner = re.search(r"winner=(\S+)", out).group(1)
+    loser = re.search(r"losers=(\S+)", out).group(1)
+    assert main(["--config", config, "merges", "undo", merge_id]) == 0
+    capsys.readouterr()
+    with DuckDBStore(
+        str(tmp_path / "m.duckdb"),
+        clock=SystemClock(),
+        embed_model_id=EMBEDDER.model_id,
+        embed_dim=EMBEDDER.dim,
+    ) as store:
+        assert store.get_entity(loser).merged_into is None
+        assert store.get_entity(winner).merged_into is None
+        assert store.get_canonical_entity(loser).entity_id == loser
+        [record] = store.list_merges()
+        assert record.merge_id == merge_id and record.undone_at is not None
+
+
+def test_undo_twice_exits_1(config, capsys):
+    assert main(["--config", config, "garden", "--job", "dedup"]) == 0
+    capsys.readouterr()
+    assert main(["--config", config, "merges", "list"]) == 0
+    merge_id = capsys.readouterr().out.split()[0]
+    assert main(["--config", config, "merges", "undo", merge_id]) == 0
+    capsys.readouterr()
+    assert main(["--config", config, "merges", "undo", merge_id]) == 1
+    assert "already undone" in capsys.readouterr().err
 
 
 def test_disabled_gardener_runs_no_dedup(config, capsys):

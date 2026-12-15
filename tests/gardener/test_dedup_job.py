@@ -78,6 +78,39 @@ def test_below_threshold_never_merges(store, add_entity):
     assert run.stats["merges"] == 0
 
 
+def test_embedding_gate_blocks_a_pair_that_passes_the_lexical_gate(store, add_entity):
+    # "Alice Johnson"/"Alice Smith": embedding cosine 0.5, name similarity 0.3. With the
+    # lexical threshold lowered below the name similarity, only the embedding gate can
+    # block the pair, so this pins the embedding check on its own.
+    add_entity("Alice Johnson")
+    add_entity("Alice Smith")
+    run = run_jobs(ctx(store, gardener={"dedup_lexical_threshold": 0.2}), [DEDUP]).runs[0]
+    assert run.stats["merges"] == 0
+
+
+def test_lexical_gate_blocks_a_pair_that_passes_the_embedding_gate(store, add_entity):
+    # Same pair with the embedding threshold lowered below the cosine: only the lexical
+    # gate can block it.
+    add_entity("Alice Johnson")
+    add_entity("Alice Smith")
+    run = run_jobs(
+        ctx(store, gardener={"dedup_threshold": 0.4, "dedup_lexical_threshold": 0.6}), [DEDUP]
+    ).runs[0]
+    assert run.stats["merges"] == 0
+
+
+def test_run_row_records_the_merge_counts(store, add_entity):
+    add_entity("Acme Corporation Ltd", "org")
+    add_entity("Acme Corporation Ltd.", "org")
+    report = run_jobs(ctx(store), [DEDUP])
+    rows = [row for row in store.list_gardener_runs() if row.job == DEDUP]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.run_id == report.runs[0].run_id and row.error is None
+    assert row.stats["merges"] == 1
+    assert row.stats["entities_merged"] == 1
+
+
 def test_undone_merge_is_not_redone(store, add_entity):
     add_entity("Acme Corporation Ltd", "org")
     add_entity("Acme Corporation Ltd.", "org")
