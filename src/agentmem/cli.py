@@ -21,6 +21,7 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
+from agentmem.ingest.watcher import SourceWatcher
 from agentmem.logging import configure_logging
 from agentmem.models import IngestReport
 from agentmem.store.base import StoreError
@@ -71,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = commands.add_parser("ingest", help="ingest files and directories once")
     ingest.add_argument("paths", nargs="+", metavar="PATH")
     ingest.set_defaults(run=_ingest)
+    watch = commands.add_parser("watch", help="ingest the configured sources, then follow changes")
+    watch.set_defaults(run=_watch)
     return parser
 
 
@@ -116,6 +119,30 @@ def _ingest(args: argparse.Namespace) -> int:
             _print_report(path, report)
             total_failed = total_failed or bool(report.errors)
     return 1 if total_failed else 0
+
+
+def _watch(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    if not settings.sources:
+        print(
+            "agentmem: error: no sources are configured; add a [[sources]] table to the config",
+            file=sys.stderr,
+        )
+        return 2
+    with MemoryEngine.open(settings) as engine:
+        watcher = SourceWatcher(
+            engine, settings.sources, debounce_seconds=settings.ingest.debounce_seconds
+        )
+        _print_report("reconcile", watcher.reconcile())
+        print(f"watching {len(settings.sources)} source(s); press Ctrl-C to stop", flush=True)
+        watcher.start()
+        try:
+            watcher.wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            watcher.stop()
+    return 0
 
 
 def _load(args: argparse.Namespace) -> Settings:

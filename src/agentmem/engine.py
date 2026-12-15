@@ -146,6 +146,10 @@ class MemoryEngine:
                 add_report(report, self._pipeline.delete_file(document.path))
         return report
 
+    def document_paths(self) -> list[str]:
+        """The paths of the files that are currently ingested."""
+        return [document.path for document in self._store.list_current_documents()]
+
     def stats(self) -> GraphStats:
         return self._store.graph_stats()
 
