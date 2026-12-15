@@ -128,3 +128,118 @@ def test_long_query_is_cut_for_the_model():
 
     assert "x" * MAX_QUERY_CHARS in llm.prompts[0]
     assert "x" * (MAX_QUERY_CHARS + 1) not in llm.prompts[0]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("  \tWHO  MAINTAINS\n THE PIPELINE?  ", QueryType.FACTUAL),
+        ("Please, who maintains it?", QueryType.FACTUAL),
+        ("Tell me where Ada works", QueryType.FACTUAL),
+        ("Whose repo is this?", QueryType.FACTUAL),
+        ("How much memory does it use?", QueryType.FACTUAL),
+        ("  WHEN DID ADA JOIN? ", QueryType.TEMPORAL),
+        ("What year did the release happen?", QueryType.TEMPORAL),
+        ("How long ago did Ada leave?", QueryType.TEMPORAL),
+        ("Did Ada use to work at Acme?", QueryType.TEMPORAL),
+        ("How did the design evolve?", QueryType.TEMPORAL),
+        ("What's changed in the API?", QueryType.TEMPORAL),
+        ("  OVERVIEW OF THE PROJECT ", QueryType.GLOBAL),
+        ("Give me a summary of the codebase", QueryType.GLOBAL),
+        ("Give me a recap of our meetings", QueryType.GLOBAL),
+        ("List everything in my notes", QueryType.GLOBAL),
+    ],
+)
+def test_rules_normalize_whitespace_case_and_cover_rule_branches(query, expected):
+    llm = ScriptedLLM()
+
+    assert classify_by_rules(query) is expected
+    assert QueryRouter(llm, llm_enabled=False).classify(query) is expected
+    assert llm.calls == []
+
+
+def test_llm_only_called_for_inconclusive_queries_in_mixed_sequence():
+    llm = ScriptedLLM({"query_type": "temporal"}, {"query_type": "global"})
+    router = QueryRouter(llm)
+
+    results = [
+        router.classify("Who maintains the ingestion pipeline?"),
+        router.classify("Summarize how the design changed since 2023"),
+        router.classify("When did Ada join Initech?"),
+        router.classify("   "),
+        router.classify("Why was DuckDB chosen?"),
+        router.classify("Summarize my notes"),
+    ]
+
+    assert results == [
+        QueryType.FACTUAL,
+        QueryType.TEMPORAL,
+        QueryType.TEMPORAL,
+        QueryType.HYBRID,
+        QueryType.GLOBAL,
+        QueryType.GLOBAL,
+    ]
+    assert len(llm.calls) == 2
+    assert json.dumps("Summarize how the design changed since 2023") in llm.calls[0].prompt
+    assert json.dumps("Why was DuckDB chosen?") in llm.calls[1].prompt
+
+
+def test_query_with_braces_is_safe_in_llm_prompt():
+    query = 'check {query_type} and {0} with "quotes"\nand newline'
+    llm = ScriptedLLM({"query_type": "factual"})
+
+    assert QueryRouter(llm).classify(query) is QueryType.FACTUAL
+    [call] = llm.calls
+    assert json.dumps(query) in call.prompt
+
+
+@pytest.mark.parametrize(
+    "bad_label",
+    ["FACTUAL", " factual ", "", 1, True, {"query_type": "factual"}],
+)
+def test_invalid_label_variants_return_hybrid_without_logging_model_output(bad_label, caplog):
+    llm = ScriptedLLM({"query_type": bad_label})
+
+    with caplog.at_level("WARNING", logger="agentmem.query.router"):
+        result = QueryRouter(llm).classify(AMBIGUOUS)
+
+    assert result is QueryType.HYBRID
+    assert len(llm.calls) == 1
+    assert "invalid label" in caplog.text
+    if isinstance(bad_label, str) and bad_label.strip():
+        assert bad_label not in caplog.text
+
+
+def test_openai_compatible_client_errors_and_replies():
+    import httpx
+
+    from agentmem.config import ModelSettings
+    from agentmem.llm.openai_compat import OpenAICompatibleClient
+
+    responses = iter(
+        [
+            httpx.Response(
+                200, json={"choices": [{"message": {"content": '{"query_type": "global"}'}}]}
+            ),
+            httpx.Response(
+                200, json={"choices": [{"message": {"content": '{"query_type": "bogus"}'}}]}
+            ),
+            httpx.Response(500, text="server error"),
+            httpx.ReadTimeout("timed out"),
+        ]
+    )
+
+    def handler(request):
+        item = next(responses)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    with OpenAICompatibleClient(
+        ModelSettings(), env={}, transport=httpx.MockTransport(handler)
+    ) as client:
+        router = QueryRouter(client)
+        assert router.classify(AMBIGUOUS) is QueryType.GLOBAL
+        assert router.classify(AMBIGUOUS) is QueryType.HYBRID
+        assert router.classify(AMBIGUOUS) is QueryType.HYBRID
+        assert router.classify(AMBIGUOUS) is QueryType.HYBRID
