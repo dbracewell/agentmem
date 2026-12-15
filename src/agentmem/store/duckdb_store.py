@@ -949,13 +949,15 @@ class DuckDBStore:
             target = self._require_entity(canonical_id).canonical_id
             now = self._clock.now()
             if canonical_id == entity_id:
-                changed = [entity.entity_id] if entity.canonical_id != entity_id else []
+                if entity.canonical_id == entity_id and entity.merged_into is None:
+                    return []
                 cursor.execute(
                     "UPDATE entities SET canonical_id = entity_id, merged_into = NULL, "
                     "updated_at = ? WHERE entity_id = ?",
                     [now, entity_id],
                 )
-                return [e for e in (self.get_entity(i) for i in changed) if e is not None]
+                restored = self.get_entity(entity_id)
+                return [restored] if restored is not None else []
             group = [
                 row["entity_id"]
                 for row in self._rows(

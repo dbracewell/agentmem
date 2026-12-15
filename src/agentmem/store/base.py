@@ -380,7 +380,9 @@ class Store(Protocol):
         """Record a merge. It does not change any entity; see ``set_canonical``."""
         ...
 
-    def get_merge(self, merge_id: str) -> MergeRecord | None: ...
+    def get_merge(self, merge_id: str) -> MergeRecord | None:
+        """The merge with this id, undone or not, or ``None``."""
+        ...
 
     def list_merges(
         self, *, include_undone: bool = True, limit: int | None = None
