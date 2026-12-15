@@ -1,0 +1,194 @@
+"""GraphRAG-Bench: questions over a fixed medical text and a set of novels.
+
+``load`` reads a directory laid out like the ``Datasets`` folder of the published dataset::
+
+    Corpus/<subset>.json              {"corpus_name", "context"}, or an array of them
+    Questions/<subset>_questions.json  array of {"id", "source", "question", "answer",
+                                                 "question_type", ...}
+
+A question's ``source`` names the corpus that answers it. Other fields are ignored. The corpus
+does not change over time, so every input has the same time and no question tests an update.
+
+``download`` fetches the files into ``eval/data/`` (gitignored); they are never committed.
+"""
+
+import json
+import os
+import tempfile
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+from agentmem.eval.datasets.errors import DatasetError, describe, read_text
+from agentmem.eval.types import BenchInput, BenchItem
+from agentmem.models import QueryType
+
+SUBSETS = ("medical", "novel")
+BASE_URL = "https://huggingface.co/datasets/GraphRAG-Bench/GraphRAG-Bench/resolve/main/Datasets"
+DATA_DIR = Path("eval") / "data"
+CORPUS_TIME = datetime(2000, 1, 1, tzinfo=UTC)
+"""A stand-in time: the dataset has none."""
+MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+
+_QUERY_TYPES = {
+    "Fact Retrieval": QueryType.FACTUAL,
+    "Complex Reasoning": QueryType.HYBRID,
+    "Contextual Summarize": QueryType.GLOBAL,
+    "Creative Generation": QueryType.GLOBAL,
+}
+
+
+class _Corpus(BaseModel):
+    corpus_name: str = Field(min_length=1)
+    context: str = Field(min_length=1)
+
+
+class _Question(BaseModel):
+    id: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
+    question_type: str
+
+
+def load(path: str | Path, limit: int | None = None) -> Iterator[BenchItem]:
+    """Yield at most ``limit`` questions from the dataset directory ``path``.
+
+    Subsets are read in name order and questions in file order. A missing file or a malformed
+    entry raises ``DatasetError`` when it is reached.
+    """
+    if limit is not None and limit < 0:
+        raise ValueError("limit must not be negative")
+    directory = Path(path)
+    question_files = sorted((directory / "Questions").glob("*_questions.json"))
+    if not question_files:
+        raise DatasetError(directory, "no Questions/*_questions.json files")
+    seen: set[str] = set()
+    for questions_path in question_files:
+        if limit is not None and len(seen) >= limit:
+            return
+        subset = questions_path.name.removesuffix("_questions.json")
+        corpora = _corpora(directory / "Corpus" / f"{subset}.json")
+        entries = _read_json(questions_path)
+        if not isinstance(entries, list):
+            raise DatasetError(questions_path, "expected a JSON array of questions")
+        for index, data in enumerate(entries):
+            if limit is not None and len(seen) >= limit:
+                return
+            item = _item(questions_path, index, data, corpora)
+            if item.item_id in seen:
+                raise DatasetError(questions_path, "duplicate id", entry=item.item_id)
+            seen.add(item.item_id)
+            yield item
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(read_text(path))
+    except json.JSONDecodeError as error:
+        raise DatasetError(path, f"invalid JSON: {error.msg}", line=error.lineno) from error
+
+
+def _entry_name(index: int, data: object, key: str) -> str:
+    name = data.get(key) if isinstance(data, dict) else None
+    return name if isinstance(name, str) and name else f"#{index}"
+
+
+def _corpora(path: Path) -> dict[str, BenchInput]:
+    data = _read_json(path)
+    corpora: dict[str, BenchInput] = {}
+    for index, entry in enumerate(data if isinstance(data, list) else [data]):
+        name = _entry_name(index, entry, "corpus_name")
+        try:
+            corpus = _Corpus.model_validate(entry)
+        except ValidationError as error:
+            raise DatasetError(path, describe(error), entry=name) from error
+        if corpus.corpus_name in corpora:
+            raise DatasetError(path, "duplicate corpus_name", entry=name)
+        corpora[corpus.corpus_name] = BenchInput(
+            text=corpus.context, at=CORPUS_TIME, source=corpus.corpus_name
+        )
+    return corpora
+
+
+def _item(path: Path, index: int, data: object, corpora: dict[str, BenchInput]) -> BenchItem:
+    name = _entry_name(index, data, "id")
+    try:
+        question = _Question.model_validate(data)
+    except ValidationError as error:
+        raise DatasetError(path, describe(error), entry=name) from error
+    if question.source not in corpora:
+        raise DatasetError(path, f"unknown source {question.source!r}", entry=name)
+    if question.question_type not in _QUERY_TYPES:
+        raise DatasetError(path, f"unknown question_type {question.question_type!r}", entry=name)
+    return BenchItem(
+        item_id=question.id,
+        inputs=(corpora[question.source],),
+        question=question.question,
+        gold_answer=question.answer,
+        query_type=_QUERY_TYPES[question.question_type],
+    )
+
+
+def download(
+    root: str | Path = ".",
+    subsets: Sequence[str] = SUBSETS,
+    *,
+    client: httpx.Client | None = None,
+) -> Path:
+    """Fetch ``subsets`` into ``<root>/eval/data/graphrag_bench`` and return that directory.
+
+    ``root`` is the project directory. Existing files are replaced, each only once its
+    download is complete.
+    """
+    unknown = sorted(set(subsets) - set(SUBSETS))
+    if unknown:
+        raise ValueError(f"unknown subsets: {', '.join(unknown)}")
+    data_dir = Path(root) / DATA_DIR
+    target = data_dir / "graphrag_bench"
+    names = [
+        name
+        for subset in subsets
+        for name in (f"Corpus/{subset}.json", f"Questions/{subset}_questions.json")
+    ]
+    for name in names:
+        folder = (target / name).parent
+        # A symlink below eval/data must not send anything somewhere else, so check
+        # before creating: resolve() follows links whose target does not exist yet.
+        if not folder.resolve().is_relative_to(data_dir.resolve()):
+            raise DatasetError(folder, f"resolves to a place outside {data_dir}")
+        folder.mkdir(parents=True, exist_ok=True)
+    own_client = client is None
+    client = client or httpx.Client(timeout=60)
+    try:
+        for name in names:
+            _fetch(client, f"{BASE_URL}/{name}", target / name)
+    finally:
+        if own_client:
+            client.close()
+    return target
+
+
+def _fetch(client: httpx.Client, url: str, destination: Path) -> None:
+    handle, temporary_name = tempfile.mkstemp(dir=destination.parent, suffix=".part")
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(handle, "wb") as file, client.stream(
+            "GET", url, follow_redirects=True
+        ) as response:
+            response.raise_for_status()
+            size = 0
+            for block in response.iter_bytes():
+                size += len(block)
+                if size > MAX_DOWNLOAD_BYTES:
+                    raise DatasetError(destination, f"larger than {MAX_DOWNLOAD_BYTES} bytes")
+                file.write(block)
+        temporary.replace(destination)
+    except httpx.HTTPError as error:
+        raise DatasetError(destination, f"download failed: {error}") from error
+    finally:
+        temporary.unlink(missing_ok=True)
