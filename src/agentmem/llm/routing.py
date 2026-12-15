@@ -100,7 +100,8 @@ class ModelRouter:
             for task in TaskClass
             if task not in large_tasks
         }
-        large = build("frontier", settings.models.frontier) if large_tasks else None
+        frontier = settings.models.frontier
+        large = build("frontier", frontier) if large_tasks and frontier is not None else None
         return cls(mode, small=small, large=large)
 
     @property
