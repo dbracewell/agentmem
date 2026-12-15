@@ -279,7 +279,7 @@ def test_from_settings_closes_built_clients_and_redacts_secrets_on_error(monkeyp
 
     monkeypatch.setattr(OpenAICompatibleClient, "close", track_close)
 
-    secret = "sk-TOP-SECRET-999"
+    secret = "sk-TOP-SECRET-999"  # noqa: S105 - fake key to check it is never echoed
     models = MODELS | {"frontier": {"model": "large", "api_key": f"{secret}\nX-Evil: 1"}}
     with pytest.raises(ConfigError, match=r"models\.frontier: ") as caught:
         ModelRouter.from_settings(settings_for("tiered", models), env={})
