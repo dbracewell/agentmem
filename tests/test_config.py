@@ -9,8 +9,10 @@ from pydantic import ValidationError
 from agentmem.config import (
     ConfigError,
     ModelSettings,
+    ModelsSettings,
     RunManifest,
     Settings,
+    SourceConfig,
     TieringMode,
     load_settings,
 )
@@ -310,9 +312,13 @@ SECRET = "hunter2secret"  # noqa: S105 - fake credential to check it is never ec
         "http://",
         "http://host:port/v1",
         "http://host:99999/v1",
+        "http://host:-1/v1",
         "http://ho st/v1",
+        "ws://localhost:8080/v1",
         f"http://user:{SECRET}@host/v1",
+        f"http://:{SECRET}@host/v1",
         f"https://{SECRET}@host/v1",
+        f"http://user:{SECRET}@",
         f"http://evil.example\\@localhost:{SECRET}/v1",
         f"ftp://user:{SECRET}@host",
     ],
@@ -409,3 +415,104 @@ def test_user_environment_may_name_a_key_for_a_remote_endpoint():
         "AGENTMEM_MODELS__EXTRACTION__API_KEY_ENV": "K",
     }
     assert load_settings(env=env).models.extraction.api_key_env == "K"
+
+
+def test_bad_base_url_from_file_and_env_does_not_echo_credentials(tmp_path):
+    url = f"http://user:{SECRET}@host/v1"
+    path = write(tmp_path, f'[models.extraction]\nbase_url = "{url}"\n')
+    with pytest.raises(ConfigError, match=r"models\.extraction\.base_url: ") as from_file:
+        load_settings(path, env={})
+    assert SECRET not in "".join(traceback.format_exception(from_file.value))
+
+    with pytest.raises(ConfigError, match=r"models\.extraction\.base_url: ") as from_env:
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__BASE_URL": url})
+    assert SECRET not in "".join(traceback.format_exception(from_env.value))
+
+
+@pytest.mark.parametrize("name", ["A", "_", "_KEY_1", "OPENAI_API_KEY"])
+def test_valid_api_key_env_names_are_accepted(name):
+    assert ModelSettings(api_key_env=name).api_key_env == name
+
+
+@pytest.mark.parametrize("name", ["$KEY", "KÉY", " KEY", f"sk-{SECRET}"])
+def test_invalid_api_key_env_direct_validation_hides_input(name):
+    with pytest.raises(ValidationError) as caught:
+        ModelSettings(api_key_env=name)
+    assert SECRET not in str(caught.value)
+
+
+def test_frontier_without_model_is_rejected_via_env_overrides_and_direct():
+    with pytest.raises(ConfigError, match=r"models\.frontier: .*'model' is required"):
+        load_settings(env={"AGENTMEM_MODELS__FRONTIER__BASE_URL": "http://localhost:8081/v1"})
+    with pytest.raises(ConfigError, match=r"models\.frontier: .*'model' is required"):
+        load_settings(env={"AGENTMEM_MODELS__FRONTIER": "{}"})
+    with pytest.raises(ConfigError, match=r"models\.frontier: .*'model' is required"):
+        load_settings(env={}, overrides={"models": {"frontier": {}}})
+    with pytest.raises(ValidationError, match="'model' is required"):
+        ModelsSettings(frontier=ModelSettings())
+    explicit_default = load_settings(
+        env={}, overrides={"models": {"frontier": {"model": "qwen2.5-7b-instruct"}}}
+    )
+    assert explicit_default.models.frontier is not None
+    assert explicit_default.models.frontier.model == "qwen2.5-7b-instruct"
+
+
+def test_unknown_user_raises_validation_or_config_error_via_direct_and_env():
+    with pytest.raises(ValidationError, match="no such user"):
+        Settings(db_path="~no-such-user-x/db")
+    with pytest.raises(ValidationError, match="no such user"):
+        SourceConfig(path="~no-such-user-x/notes")
+    with pytest.raises(ConfigError, match="no such user"):
+        load_settings(env={"AGENTMEM_DB_PATH": "~no-such-user-x/db"})
+
+
+def test_implicit_file_rejects_non_loopback_with_override_key_and_unspecified_ip(tmp_path):
+    path = write(tmp_path, REMOTE)
+    overrides = {"models": {"extraction": {"api_key": "k"}}}
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env={}, overrides=overrides)
+    assert load_settings(path, env={}, overrides=overrides)
+
+    unspecified = write(
+        tmp_path, '[models.extraction]\nbase_url = "http://0.0.0.0:8080/v1"\napi_key = "k"\n'
+    )
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env={})
+    assert load_settings(unspecified, env={})
+
+
+def test_implicit_file_with_benign_frontier_nulled_by_env_loads(tmp_path):
+    env = {"AGENTMEM_MODELS": '{"frontier": null}'}
+    write(tmp_path, '[models.frontier]\nmodel = "m"\nbase_url = "http://localhost:8081/v1"\n')
+    assert load_settings(env=env).models.frontier is None
+
+
+def test_implicit_file_with_frontier_api_key_env_nulled_by_env_is_rejected(tmp_path):
+    env = {"AGENTMEM_MODELS": '{"frontier": null}'}
+    path = write(tmp_path, '[models.frontier]\nmodel = "m"\napi_key_env = "HOME"\n')
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env=env)
+    assert load_settings(path, env=env).models.frontier is None
+
+
+@pytest.mark.parametrize(
+    ("toml", "env"),
+    [
+        ('models = "bad"\n', {"AGENTMEM_MODELS": "{}"}),
+        ("[models]\nextraction = 1\n", {"AGENTMEM_MODELS__EXTRACTION": '{"model": "m"}'}),
+    ],
+)
+def test_implicit_file_with_non_mapping_models_overridden_by_env(tmp_path, toml, env):
+    write(tmp_path, toml)
+    assert load_settings(env=env)
+
+
+def test_example_file_loads_implicitly_and_documents_trust_rules(tmp_path):
+    text = EXAMPLE.read_text(encoding="utf-8")
+    write(tmp_path, text)
+    assert load_settings(env={}).sources[0].path == Path.home() / "notes"
+    assert "--config" in text
+    assert "api_key_env" in text
+    assert "non-loopback" in text
+    assert "without credentials" in text
+    assert "must name its `model`" in text

@@ -39,6 +39,27 @@ def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkey
     assert "RuntimeError" not in error
 
 
+@pytest.mark.parametrize(
+    "model_toml",
+    [
+        '[models.extraction]\napi_key_env = "HOME"\n',
+        '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "k"\n',
+    ],
+)
+def test_implicit_untrusted_config_rejected_until_passed_with_flag(
+    model_toml, project, capsys
+):
+    (project / "agentmem.toml").write_text('[embedding]\nprovider = "hashing"\n' + model_toml)
+    note = project / "note.md"
+    note.write_text("hello")
+
+    assert main(["ingest", str(note)]) == 1
+    assert "pass --config" in capsys.readouterr().err
+
+    assert main(["--config", "agentmem.toml", "ingest", str(note)]) == 0
+    assert "1 ingested" in capsys.readouterr().out
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])
