@@ -33,3 +33,29 @@ def test_loopback_alias_disables_trust_env() -> None:
     finally:
         client._http.close()
     assert isinstance(client._http, httpx.Client)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "LOCALHOST",
+        "localhost.",
+        "127.255.255.254",
+        "[::ffff:127.9.9.9]",
+        "localhost.evil.com",
+        "169.254.1.1",
+        "[::ffff:10.0.0.1]",
+    ],
+)
+def test_agreement_on_more_hosts(host: str) -> None:
+    """Whatever the config check accepts as loopback, the client must not proxy around."""
+    base_url = f"http://{host}:8080/v1"
+    settings = ModelSettings(base_url=base_url)
+    loopback = _is_loopback(settings.base_url)
+    client = OpenAICompatibleClient(settings, env={})
+    try:
+        assert client._http._trust_env is (not loopback)
+        if loopback:
+            assert client._http._trust_env is False
+    finally:
+        client._http.close()
