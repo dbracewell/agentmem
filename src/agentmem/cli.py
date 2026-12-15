@@ -108,11 +108,12 @@ def _init(args: argparse.Namespace) -> int:
 
 def _ingest(args: argparse.Namespace) -> int:
     total_failed = False
+    config = args.config or DEFAULT_CONFIG_FILE
     with MemoryEngine.open(_load(args)) as engine:
         for path in args.paths:
             try:
-                report = engine.ingest_path(path)
-            except FileNotFoundError as error:
+                report = engine.ingest_path(path, skip=[config])
+            except (OSError, ValueError) as error:
                 _error(str(error))
                 total_failed = True
                 continue
