@@ -57,7 +57,9 @@ def add_claim(store, fixed_clock, ada):
             object_literal=obj,
             object_norm=obj,
             valid_from=valid_from or now,
-            valid_from_precision=TimePrecision.DAY if valid_from else TimePrecision.UNKNOWN,
+            valid_from_precision=extra.pop(
+                "valid_from_precision", TimePrecision.DAY if valid_from else TimePrecision.UNKNOWN
+            ),
             tx_from=now,
             confidence=extra.pop("confidence", 0.6),
             **extra,
@@ -306,3 +308,118 @@ def test_resolve_function_accepts_repeated_and_unknown_keys(store, add_claim, ad
     report = resolve(store, PredicateRegistry.load(), [key, key, ClaimKey("ent_none", "works_at")])
 
     assert report == ResolveReport()
+
+
+def test_three_way_corroboration_merges_ref_count_confidence_provenance_and_last_ref(
+    store, add_claim, run, ada
+):
+    first = add_claim("acme", Y2021, confidence=0.5, last_referenced_at=Y2019)
+    second = add_claim("acme", Y2023, confidence=0.5, last_referenced_at=Y2023)
+    third = add_claim("acme", Y2019, confidence=0.5, last_referenced_at=Y2021)
+
+    assert run() == ResolveReport(corroborated=2)
+
+    [current] = store.find_active(ClaimKey(ada.entity_id, "works_at"))
+    assert current.claim_id == first
+    assert current.valid_from == Y2019
+    assert current.ref_count == 3
+    assert current.confidence == pytest.approx(0.875)
+    assert current.last_referenced_at == Y2023
+    assert len(store.get_provenance(first)) == 3
+    assert set(links(store, first, LinkKind.CORROBORATED_BY)) == {
+        (first, second),
+        (first, third),
+    }
+    assert store.get_claim(second).status is ClaimStatus.ARCHIVED
+    assert store.get_claim(third).status is ClaimStatus.ARCHIVED
+
+
+def test_corroborating_superseded_claim_keeps_it_closed(store, add_claim, run, ada):
+    old = add_claim("acme", Y2019, confidence=0.5)
+    current = add_claim("globex", Y2021, confidence=0.6)
+    run()
+    support = add_claim("acme", datetime(2020, 1, 1, tzinfo=UTC), confidence=0.5)
+
+    assert run() == ResolveReport(corroborated=1)
+
+    historical = store.get_claim(old)
+    assert (historical.valid_to, historical.status) == (Y2021, ClaimStatus.SUPERSEDED)
+    assert historical.ref_count == 2
+    assert historical.confidence == pytest.approx(0.75)
+    assert len(store.get_provenance(old)) == 2
+    assert links(store, old, LinkKind.CORROBORATED_BY) == [(old, support)]
+    assert [c.claim_id for c in store.find_active(ClaimKey(ada.entity_id, "works_at"))] == [current]
+
+
+def test_custom_review_margin_and_flagged_count(store, add_claim, ada):
+    old = add_claim("acme", Y2021, confidence=0.5)
+    new = add_claim("globex", Y2021, confidence=0.65)
+    key = ClaimKey(ada.entity_id, "works_at")
+
+    first_report = resolve(store, PredicateRegistry.load(), [key], review_margin=0.2)
+    assert first_report == ResolveReport(superseded=1, flagged=2)
+    assert store.get_claim(old).needs_review is True
+    assert store.get_claim(new).needs_review is True
+
+    second_report = resolve(store, PredicateRegistry.load(), [key], review_margin=0.2)
+    assert second_report == ResolveReport()
+
+
+def test_multi_valued_ties_never_supersede_or_delete_rows(store, add_claim, run, ada):
+    first = add_claim("python", Y2021, predicate="uses")
+    second = add_claim("rust", Y2021, predicate="uses")
+    third = add_claim("go", predicate="uses")
+    before = {i: [v.version_id for v in store.claim_history(i)] for i in (first, second, third)}
+
+    assert run("uses") == ResolveReport()
+    assert run("uses") == ResolveReport()
+
+    active = store.find_active(ClaimKey(ada.entity_id, "uses"))
+    assert {c.claim_id for c in active} == {first, second, third}
+    for claim_id in (first, second, third):
+        assert store.get_claim(claim_id).status is ClaimStatus.ACTIVE
+        assert links(store, claim_id, LinkKind.SUPERSEDED_BY) == []
+        assert set(before[claim_id]) <= {v.version_id for v in store.claim_history(claim_id)}
+
+
+def test_second_run_is_idempotent_after_unknown_corroborates_known_claim(
+    store, add_claim, run, ada
+):
+    known = add_claim("initech", datetime(2022, 1, 1, tzinfo=UTC))
+    run()
+    add_claim("initech", Y2023, valid_from_precision=TimePrecision.UNKNOWN)
+    other = add_claim("acme", Y2021, valid_from_precision=TimePrecision.UNKNOWN)
+    run()
+    after = snapshot(store, [known, other])
+
+    assert run() == ResolveReport()
+    assert snapshot(store, [known, other]) == after
+    assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) == 1
+
+
+def test_second_run_is_idempotent_when_unknown_claim_adopts_known_date(store, add_claim, run, ada):
+    first = add_claim("globex")
+    second = add_claim("acme", Y2019, valid_from_precision=TimePrecision.UNKNOWN)
+    add_claim("acme", Y2021)
+    run()
+    after = snapshot(store, [first, second])
+
+    assert run() == ResolveReport()
+    assert snapshot(store, [first, second]) == after
+    assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) == 1
+
+
+def test_older_known_date_does_not_supersede_newer_known_date_across_unknowns(
+    store, add_claim, run
+):
+    add_claim("acme", Y2023)
+    add_claim("globex")
+    add_claim("initech", Y2019, valid_from_precision=TimePrecision.UNKNOWN)
+    older = add_claim("hooli", Y2021)
+
+    run()
+
+    historical = store.get_claim(older)
+    assert historical.status is ClaimStatus.SUPERSEDED
+    assert historical.valid_to is not None
+    assert historical.valid_to <= Y2023
