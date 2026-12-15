@@ -60,6 +60,25 @@ def test_implicit_untrusted_config_rejected_until_passed_with_flag(
     assert "1 ingested" in capsys.readouterr().out
 
 
+def test_init_rejects_untrusted_implicit_config_until_passed_with_flag(project, capsys):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n[models.extraction]\napi_key_env = "HOME"\n'
+    )
+    assert main(["init"]) == 1
+    assert "pass --config" in capsys.readouterr().err
+    assert not (project / ".agentmem" / "memory.duckdb").exists()
+
+    assert main(["--config", "agentmem.toml", "init"]) == 0
+    assert (project / ".agentmem" / "memory.duckdb").is_file()
+
+
+def test_unknown_user_in_db_flag_is_a_config_error(project, capsys):
+    assert main(["--db", "~no-such-user-x/memory.duckdb", "ingest", "."]) == 1
+    error = capsys.readouterr().err
+    assert "no such user" in error
+    assert "RuntimeError" not in error
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])

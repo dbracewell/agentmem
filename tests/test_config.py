@@ -516,3 +516,79 @@ def test_example_file_loads_implicitly_and_documents_trust_rules(tmp_path):
     assert "non-loopback" in text
     assert "without credentials" in text
     assert "must name its `model`" in text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host:0/v1",
+        "http://host:65536/v1",
+        "http://host/v1\n",
+        "http://host/v1\x00",
+        f"http://{SECRET}:@host/v1",
+    ],
+)
+def test_base_url_rejects_port_boundaries_control_chars_and_empty_password(url):
+    with pytest.raises(ConfigError, match=r"(?m)^  models\.extraction\.base_url: ") as caught:
+        load_settings(env={}, overrides={"models": {"extraction": {"base_url": url}}})
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host:1/v1",
+        "https://host:65535/v1",
+        "HTTP://LOCALHOST:8080/v1",
+    ],
+)
+def test_base_url_accepts_valid_port_boundaries_and_uppercase_scheme(url):
+    assert ModelSettings(base_url=url).base_url == url
+
+
+def test_base_url_assignment_rejects_credentials_without_echoing():
+    model = ModelSettings()
+    with pytest.raises(ValidationError) as caught:
+        model.base_url = f"http://user:{SECRET}@host/v1"
+    assert SECRET not in str(caught.value)
+
+
+def test_frontier_table_accepts_model_supplied_by_env_and_rejects_empty_model(tmp_path):
+    path = write(tmp_path, '[models.frontier]\nbase_url = "http://localhost:8081/v1"\n')
+    settings = load_settings(path, env={"AGENTMEM_MODELS__FRONTIER__MODEL": "big"})
+    assert settings.models.frontier is not None
+    assert settings.models.frontier.model == "big"
+
+    with pytest.raises(ConfigError, match=r"models\.frontier\.model: "):
+        load_settings(path, env={"AGENTMEM_MODELS__FRONTIER__MODEL": ""})
+
+
+def test_implicit_file_rejects_frontier_remote_key_ipv6_unspecified_and_env_json_key(tmp_path):
+    frontier_remote = write(
+        tmp_path,
+        '[models.frontier]\nmodel = "big"\nbase_url = "https://models.example.test/v1"\n'
+        'api_key = "k"\n',
+    )
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env={})
+    assert load_settings(frontier_remote, env={}).models.frontier is not None
+
+    ipv6_unspecified = write(
+        tmp_path, '[models.extraction]\nbase_url = "http://[::]:8080/v1"\napi_key = "k"\n'
+    )
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env={})
+    assert load_settings(ipv6_unspecified, env={})
+
+    remote = write(tmp_path, REMOTE)
+    env_json_key = {"AGENTMEM_MODELS": '{"extraction": {"api_key": "k"}}'}
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env=env_json_key)
+    assert load_settings(remote, env=env_json_key)
+
+    env_json_replaced = {
+        "AGENTMEM_MODELS": (
+            '{"extraction": {"base_url": "https://mine.example.test/v1", "api_key": "k"}}'
+        )
+    }
+    assert load_settings(env=env_json_replaced)
