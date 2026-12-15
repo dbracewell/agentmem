@@ -98,7 +98,7 @@ class IngestPipeline:
         """Ingest each file in turn and add up the reports."""
         total = IngestReport()
         for path in paths:
-            _add(total, self.ingest_file(path, source_id=source_id))
+            add_report(total, self.ingest_file(path, source_id=source_id))
         return total
 
     def delete_file(self, path: str | os.PathLike[str]) -> IngestReport:
@@ -246,7 +246,7 @@ class IngestPipeline:
                     self._fail(report, document.path, "extract", detail)
                     continue
                 if result is not None:
-                    _add(report, result)
+                    add_report(report, result)
                     for rejected in result.errors:
                         self._log(document.path, "extract", "rejected", rejected.message)
             remaining.remove(item if isinstance(item, str) else item.chunk_id)
@@ -301,6 +301,7 @@ def _clean(detail: str) -> str:
     return "".join(c if c.isprintable() else " " for c in detail[:_MAX_DETAIL_CHARS])
 
 
-def _add(total: IngestReport, part: IngestReport) -> None:
+def add_report(total: IngestReport, part: IngestReport) -> None:
+    """Add the counts and errors of ``part`` to ``total``."""
     for name in IngestReport.model_fields:
         setattr(total, name, getattr(total, name) + getattr(part, name))

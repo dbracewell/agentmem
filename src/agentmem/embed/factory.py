@@ -6,6 +6,14 @@ from agentmem.embed.fastembed_embedder import FastEmbedEmbedder
 from agentmem.embed.hashing import HashingEmbedder
 
 
+def embedding_identity(settings: Settings) -> tuple[str, int]:
+    """The ``(model_id, dim)`` of the configured embedder, without loading a model."""
+    embedding = settings.embedding
+    if embedding.provider == "hashing":
+        return HashingEmbedder(embedding.dim).model_id, embedding.dim
+    return embedding.model, embedding.dim
+
+
 def create_embedder(settings: Settings) -> Embedder:
     """Build the embedder for ``settings.embedding``; raise ``EmbedderError`` if it cannot be.
 
