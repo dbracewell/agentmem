@@ -82,3 +82,6 @@ archive_below = 0.15
 disable_gardener = false
 overwrite_only = false
 tiering_mode = "all-small" # all-small | tiered | frontier-only
+
+[eval]
+system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks

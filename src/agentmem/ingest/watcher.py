@@ -38,7 +38,9 @@ class SourceWatcher:
         *,
         debounce_seconds: float = 1.0,
         monotonic: Callable[[], float] = time.monotonic,
+        join_seconds: float = _JOIN_SECONDS,
     ) -> None:
+        self._join_seconds = join_seconds
         self._engine = engine
         self._sources = [(os.path.abspath(source.path), source) for source in sources]
         self._debounce = debounce_seconds
@@ -85,7 +87,7 @@ class SourceWatcher:
 
     def _ingest(self, path: str, report: IngestReport) -> None:
         try:
-            add_report(report, self._engine.ingest_path(path))
+            add_report(report, self._engine.ingest_path(path, follow_symlinks=False))
         except Exception:
             logger.exception("ingest of %r failed", path)
 
@@ -109,6 +111,8 @@ class SourceWatcher:
             for path in ready:
                 del self._due[path]
         for path in ready:
+            if self._stopping:
+                break
             self._handle(path)
         return len(ready)
 
@@ -120,10 +124,13 @@ class SourceWatcher:
                 return
             if os.path.isdir(path):
                 for file in self._files(path, source):
-                    self._engine.ingest_path(file)
+                    if self._stopping:
+                        logger.info("stop requested: skipping the rest of %r", path)
+                        break
+                    self._ingest(file, IngestReport())
             elif os.path.lexists(path):
                 if self._wanted_file(path, source):
-                    self._engine.ingest_path(path)
+                    self._engine.ingest_path(path, follow_symlinks=False)
             else:
                 self._engine.delete_path(path)
         except Exception:
@@ -208,10 +215,16 @@ class SourceWatcher:
         if self._observer is not None:
             self._observer.stop()
             if self._observer.is_alive():
-                self._observer.join(_JOIN_SECONDS)
+                self._observer.join(self._join_seconds)
             self._observer = None
         if self._worker is not None:
-            self._worker.join(_JOIN_SECONDS)
+            self._worker.join(self._join_seconds)
+            if self._worker.is_alive():
+                logger.warning(
+                    "the ingest worker is still running after %.1fs; it stops after its "
+                    "current file",
+                    self._join_seconds,
+                )
             self._worker = None
 
     def wait(self) -> None:

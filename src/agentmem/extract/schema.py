@@ -3,6 +3,7 @@
 ``ExtractedClaim`` is strict: no type coercion and no unknown fields. Model output is untrusted.
 """
 
+import unicodedata
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -12,15 +13,40 @@ from agentmem.models import Confidence, Count, Model
 MAX_QUOTE_CHARS = 2000
 
 
+MAX_CLAIMS_PER_CHUNK = 50
+"""Claims beyond this many in one reply are dropped (and the truncation logged)."""
+
+_LINE_BREAKS = str.maketrans({"\n": " ", "\r": " ", "\t": " ", "\x0b": " ", "\x0c": " "})
+
+
+def _clean(value: str) -> str:
+    """Line breaks and tabs become spaces; NUL and other control characters are removed."""
+    kept = "".join(
+        char
+        for char in value.translate(_LINE_BREAKS)
+        if unicodedata.category(char) not in ("Cc", "Zl", "Zp")
+    )
+    kept = kept.strip()
+    if not kept:
+        raise ValueError("must not be empty or only control characters")
+    return kept
+
+
 def _has_word(value: str) -> str:
     if not any(char.isalnum() for char in value):
         raise ValueError("must contain a letter or digit")
     return value
 
 
-Name = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_has_word)]
-Predicate = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(_has_word)]
-EntityType = Annotated[str, Field(min_length=1, max_length=50), AfterValidator(_has_word)]
+Name = Annotated[
+    str, Field(min_length=1, max_length=500), AfterValidator(_clean), AfterValidator(_has_word)
+]
+Predicate = Annotated[
+    str, Field(min_length=1, max_length=100), AfterValidator(_clean), AfterValidator(_has_word)
+]
+EntityType = Annotated[
+    str, Field(min_length=1, max_length=50), AfterValidator(_clean), AfterValidator(_has_word)
+]
 
 
 class _Strict(BaseModel):
@@ -38,13 +64,16 @@ class ExtractedClaim(_Strict):
     subject_type: EntityType
     predicate: Predicate
     """As the model wrote it; ``PredicateRegistry`` normalizes it later."""
-    object: Annotated[str, Field(min_length=1, max_length=1000)]
+    object: Annotated[str, Field(min_length=1, max_length=1000), AfterValidator(_clean)]
     object_type: EntityType | None = None
     """The entity type of ``object``; ``None`` when the object is a literal value."""
-    temporal_anchor: Annotated[str, Field(max_length=100)] | None = None
+    temporal_anchor: Annotated[str, Field(max_length=100), AfterValidator(_clean)] | None = None
     """The date text as stated; ``parse_temporal_anchor`` reads it later."""
     confidence: Confidence
-    quote: Annotated[str, Field(min_length=1, max_length=MAX_QUOTE_CHARS)] | None = None
+    quote: (
+        Annotated[str, Field(min_length=1, max_length=MAX_QUOTE_CHARS), AfterValidator(_clean)]
+        | None
+    ) = None
     start_offset: Annotated[int, Field(ge=0)] | None = None
     end_offset: Annotated[int, Field(ge=0)] | None = None
 
@@ -71,5 +100,7 @@ class ExtractionResult(Model):
     rejected: list[RejectedClaim] = Field(default_factory=list)
     error: str | None = None
     """Why the whole chunk was rejected, or ``None``."""
+    truncated: Count = 0
+    """How many claims beyond ``MAX_CLAIMS_PER_CHUNK`` were dropped from the kept reply."""
     attempts: Count = 0
     """How many times the model was called."""

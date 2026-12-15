@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from agentmem.extract.prompts import extraction_prompt
 from agentmem.extract.schema import (
+    MAX_CLAIMS_PER_CHUNK,
     MAX_QUOTE_CHARS,
     ClaimsReply,
     ExtractedClaim,
@@ -52,6 +53,7 @@ class ClaimExtractor:
 
         schema = ClaimsReply.model_json_schema()
         best: tuple[list[ExtractedClaim], list[RejectedClaim]] | None = None
+        best_dropped = 0
         problems: list[str] = []
         for attempt in range(1, self._max_retries + 2):
             result.attempts = attempt
@@ -59,6 +61,17 @@ class ClaimExtractor:
                 reply = self._llm.complete_json(
                     extraction_prompt(chunk.text, problems=problems), schema
                 )
+                dropped = 0
+                raw = reply.get("claims")
+                if isinstance(raw, list) and len(raw) > MAX_CLAIMS_PER_CHUNK:
+                    dropped = len(raw) - MAX_CLAIMS_PER_CHUNK
+                    reply = {**reply, "claims": raw[:MAX_CLAIMS_PER_CHUNK]}
+                    logger.warning(
+                        "chunk %s: reply had %d claims; truncated to %d",
+                        chunk.chunk_id,
+                        len(raw),
+                        MAX_CLAIMS_PER_CHUNK,
+                    )
                 claims, rejected = _validate(reply, chunk.text)
             except (LLMReplyError, _BadReply) as error:
                 problems = [str(error)]
@@ -70,6 +83,7 @@ class ClaimExtractor:
             else:
                 if best is None or len(claims) >= len(best[0]):
                     best = claims, rejected
+                    best_dropped = dropped
                 if not rejected:
                     break
                 problems = [f"claim {item.index}: {item.reason}" for item in rejected]
@@ -86,6 +100,7 @@ class ClaimExtractor:
             logger.warning("chunk %s rejected: %s", chunk.chunk_id, result.error)
             return result
         result.claims, result.rejected = best
+        result.truncated = best_dropped
         for item in result.rejected:
             logger.warning(
                 "chunk %s: claim %d rejected: %s", chunk.chunk_id, item.index, item.reason

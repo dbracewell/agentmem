@@ -77,7 +77,9 @@ def test_rapid_events_for_one_path_ingest_once(engine, tmp_path, monkeypatch):
     watcher, ticker = make(engine, tmp_path)
     calls: list[str] = []
     real = engine.ingest_path
-    monkeypatch.setattr(engine, "ingest_path", lambda p: calls.append(str(p)) or real(p))
+    monkeypatch.setattr(
+        engine, "ingest_path", lambda p, **kw: calls.append(str(p)) or real(p, **kw)
+    )
 
     for _ in range(5):
         watcher.notify(note)
@@ -110,10 +112,10 @@ def test_failing_ingest_is_logged_and_does_not_stop_processing(
     watcher, ticker = make(engine, tmp_path)
     real = engine.ingest_path
 
-    def flaky(path):
+    def flaky(path, **kwargs):
         if str(path) == str(bad):
             raise RuntimeError("boom")
-        return real(path)
+        return real(path, **kwargs)
 
     monkeypatch.setattr(engine, "ingest_path", flaky)
     watcher.notify(bad)
@@ -132,7 +134,7 @@ def test_worker_thread_survives_a_failing_ingest(engine, tmp_path, monkeypatch, 
     watcher = SourceWatcher(engine, [SourceConfig(path=str(tmp_path))], debounce_seconds=0.0)
     real = engine.ingest_path
 
-    def boom(path):
+    def boom(path, **kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(engine, "ingest_path", boom)
@@ -242,3 +244,75 @@ def test_single_file_source_must_be_wanted(engine, tmp_path):
         watcher, _ = make(engine, path, kind="markdown")
         watcher.reconcile()
     assert paths(engine) == set()
+
+
+def test_directory_event_with_one_failing_file_ingests_the_rest(
+    engine, tmp_path, monkeypatch, caplog
+):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for name in ("a.md", "b.md", "c.md"):
+        (sub / name).write_text("text " + name)
+    watcher, ticker = make(engine, tmp_path)
+    real = engine.ingest_path
+
+    def flaky(path, **kwargs):
+        if str(path).endswith("b.md"):
+            raise RuntimeError("boom")
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(engine, "ingest_path", flaky)
+    assert watcher.notify(sub)
+    ticker.now += 2
+    with caplog.at_level("ERROR"):
+        watcher.process_due()
+    assert paths(engine) == {str(sub / "a.md"), str(sub / "c.md")}
+    assert any("b.md" in r.getMessage() for r in caplog.records)
+
+
+def test_no_files_ingested_after_stop_is_requested(engine, tmp_path, monkeypatch):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for name in ("a.md", "b.md", "c.md"):
+        (sub / name).write_text("text " + name)
+    watcher, ticker = make(engine, tmp_path)
+    real = engine.ingest_path
+    seen: list[str] = []
+
+    def stopping(path, **kwargs):
+        seen.append(str(path))
+        watcher.stop()
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(engine, "ingest_path", stopping)
+    watcher.notify(sub)
+    ticker.now += 2
+    watcher.process_due()
+    assert seen == [str(sub / "a.md")]
+
+
+def test_stop_with_a_stuck_worker_logs_and_returns(engine, tmp_path, monkeypatch, caplog):
+    (tmp_path / "a.md").write_text("text")
+    watcher = SourceWatcher(
+        engine,
+        [SourceConfig(path=str(tmp_path / "a.md"))],
+        debounce_seconds=0.0,
+        join_seconds=0.05,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow(path, **kwargs):
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(engine, "ingest_path", slow)
+    watcher.start()
+    try:
+        watcher.notify(tmp_path / "a.md")
+        assert entered.wait(5)
+        with caplog.at_level("WARNING"):
+            watcher.stop()
+        assert any("still running" in r.getMessage() for r in caplog.records)
+    finally:
+        release.set()

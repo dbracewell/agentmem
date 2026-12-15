@@ -6,6 +6,7 @@ text files are replaced with U+FFFD, and line endings are normalized to ``\\n``.
 """
 
 import codecs
+import errno
 import io
 import os
 import stat
@@ -35,6 +36,8 @@ _TEXT_NAMES = {"readme", "license", "changelog", "notice"}
 # Control bytes that do not occur in text (tab, newlines, form feed and escape do).
 _CONTROL_BYTES = bytes(set(range(32)) - {8, 9, 10, 11, 12, 13, 27}) + b"\x7f"
 _MAX_CONTROL_FRACTION = 0.1
+# open(O_NOFOLLOW) on a symlink fails with ELOOP (Linux, macOS) or EMLINK (FreeBSD).
+_SYMLINK_ERRNOS = {errno.ELOOP, errno.EMLINK}
 
 
 class LoadError(Exception):
@@ -60,17 +63,23 @@ def detect_kind(path: Path) -> SourceKind | None:
     return None
 
 
-def load_file(path: str | os.PathLike[str], *, max_bytes: int = DEFAULT_MAX_BYTES) -> LoadedFile:
+def load_file(
+    path: str | os.PathLike[str],
+    *,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+    follow_symlinks: bool = True,
+) -> LoadedFile:
     """Load one file; raise ``LoadError`` if it is unsupported or cannot be read.
 
     ``max_bytes`` (``settings.ingest.max_file_bytes``) limits the file size and, for PDFs, the
-    size of the extracted text.
+    size of the extracted text. With ``follow_symlinks=False`` a symbolic link is refused
+    (atomically where the platform has ``O_NOFOLLOW``) with a ``LoadError``.
     """
     path = Path(path)
     kind = detect_kind(path)
     if kind is None:
         raise LoadError(path, f"unsupported file type {path.suffix or path.name!r}")
-    data, mtime = _read(path, max_bytes)
+    data, mtime = _read(path, max_bytes, follow_symlinks)
     pages: list[PageSpan] = []
     metadata: dict[str, Any] = {"size_bytes": len(data)}
     if kind is SourceKind.PDF:
@@ -81,9 +90,17 @@ def load_file(path: str | os.PathLike[str], *, max_bytes: int = DEFAULT_MAX_BYTE
     return LoadedFile(path=path, kind=kind, text=text, mtime=mtime, pages=pages, metadata=metadata)
 
 
-def _read(path: Path, max_bytes: int) -> tuple[bytes, datetime]:
+def _read(path: Path, max_bytes: int, follow_symlinks: bool = True) -> tuple[bytes, datetime]:
     # Non-blocking so that a named pipe with a supported name cannot hang ingestion.
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if not follow_symlinks:
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if nofollow:
+            # Refused atomically by the kernel when the final component is a symlink.
+            flags |= nofollow
+        elif os.path.islink(path):
+            # No O_NOFOLLOW on this platform: the pre-check is all there is.
+            raise LoadError(path, "symbolic link")
     try:
         with os.fdopen(os.open(path, flags), "rb") as handle:
             info = os.fstat(handle.fileno())
@@ -95,6 +112,9 @@ def _read(path: Path, max_bytes: int) -> tuple[bytes, datetime]:
             raise LoadError(path, f"file is larger than the limit of {max_bytes} bytes")
         return data, datetime.fromtimestamp(info.st_mtime, UTC)
     except (OSError, ValueError, OverflowError) as error:
+        if not follow_symlinks and getattr(error, "errno", None) in _SYMLINK_ERRNOS:
+            if os.path.islink(path):
+                raise LoadError(path, "symbolic link") from error
         reason = getattr(error, "strerror", None) or str(error)
         raise LoadError(path, f"cannot read file: {reason}") from error
 

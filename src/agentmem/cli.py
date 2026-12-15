@@ -21,7 +21,13 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
+from agentmem.eval import harness
+from agentmem.eval.datasets._common import DatasetError
+from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
+from agentmem.gardener.dedup import MergeError
+from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
+from agentmem.llm.base import LLMError
 from agentmem.logging import configure_logging
 from agentmem.models import IngestReport
 from agentmem.store.base import StoreError
@@ -66,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--db", metavar="PATH", help="database file (overrides the config)")
 
+    parser.add_argument(
+        "--disable-gardener", action="store_true", default=None, help="run no Gardener jobs"
+    )
+
     commands = parser.add_subparsers(title="commands", metavar="COMMAND")
     init = commands.add_parser("init", help="create the database and a default config file")
     init.set_defaults(run=_init)
@@ -74,7 +84,36 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.set_defaults(run=_ingest)
     watch = commands.add_parser("watch", help="ingest the configured sources, then follow changes")
     watch.set_defaults(run=_watch)
+    evaluate = commands.add_parser("eval", help="run a benchmark against the configured system")
+    evaluate.add_argument("benchmark", metavar="BENCH", choices=sorted(harness.BENCHMARKS))
+    evaluate.add_argument(
+        "--config", dest="eval_config", metavar="CFG", help="config file (as the global --config)"
+    )
+    evaluate.add_argument("--limit", type=int, metavar="N", help="process at most N items")
+    evaluate.add_argument(
+        "--out", metavar="DIR", help=f"output directory (default: {harness.DEFAULT_OUT}/BENCH)"
+    )
+    evaluate.add_argument(
+        "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
+    )
+    evaluate.set_defaults(run=_eval)
+    garden = commands.add_parser("garden", help="run the Gardener jobs")
+    garden.add_argument(
+        "--job", action="append", metavar="NAME", help=f"job to run (repeatable): {_job_help()}"
+    )
+    garden.add_argument("--once", action="store_true", help="run once and exit (the default)")
+    garden.set_defaults(run=_garden)
+    merges = commands.add_parser("merges", help="audit or undo entity merges")
+    merge_commands = merges.add_subparsers(title="merge commands", metavar="ACTION", required=True)
+    merge_commands.add_parser("list", help="list merges").set_defaults(run=_merges_list)
+    undo = merge_commands.add_parser("undo", help="undo a merge")
+    undo.add_argument("merge_id", metavar="MERGE_ID")
+    undo.set_defaults(run=_merges_undo)
     return parser
+
+
+def _job_help() -> str:
+    return ", ".join(job_names())
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -108,11 +147,12 @@ def _init(args: argparse.Namespace) -> int:
 
 def _ingest(args: argparse.Namespace) -> int:
     total_failed = False
+    config = args.config or DEFAULT_CONFIG_FILE
     with MemoryEngine.open(_load(args)) as engine:
         for path in args.paths:
             try:
-                report = engine.ingest_path(path)
-            except FileNotFoundError as error:
+                report = engine.ingest_path(path, skip=[config])
+            except (OSError, ValueError) as error:
                 _error(str(error))
                 total_failed = True
                 continue
@@ -145,8 +185,92 @@ def _watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _eval(args: argparse.Namespace) -> int:
+    if args.limit is not None and args.limit < 0:
+        print("agentmem: error: --limit must not be negative", file=sys.stderr)
+        return 2
+    settings = load_settings(args.eval_config or args.config)
+    data = Path(args.data) if args.data else None
+    out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    try:
+        items = harness.load_items(args.benchmark, data, args.limit)
+        system = harness.create_system(settings)
+        judge = harness.create_judge(settings)
+        result = harness.run_benchmark(
+            args.benchmark, items, system, judge, settings, out, limit=args.limit
+        )
+    except (DatasetError, ErrorsDatasetError) as error:
+        hint = harness.DOWNLOAD_HINTS.get(args.benchmark)
+        _error(f"{error}. {hint}" if hint else str(error))
+        return 1
+    except (harness.EvalError, LLMError) as error:
+        _error(str(error))
+        return 1
+    summary = result.summary
+    print(
+        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed; "
+        f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
+    )
+    return 0
+
+
+def _garden(args: argparse.Namespace) -> int:
+    names = args.job
+    unknown = unknown_jobs(names or [])
+    if unknown:
+        print(
+            f"agentmem: error: unknown job {_printable(', '.join(unknown))}; "
+            f"choose from {_job_help()}",
+            file=sys.stderr,
+        )
+        return 2
+    settings = _load(args)
+    if settings.ablation.disable_gardener:
+        print("gardener is disabled: no jobs run")
+        return 0
+    failed = False
+    with MemoryEngine.open(settings) as engine:
+        for run in engine.run_gardener_once(names).runs:
+            if run.error:
+                failed = True
+                print(f"{run.job}: FAILED: {_printable(run.error)}")
+            else:
+                stats = ", ".join(f"{k}={v}" for k, v in sorted(run.stats.items()))
+                print(f"{run.job}: ok ({_printable(stats)})")
+    return 1 if failed else 0
+
+
+def _merges_list(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        merges = engine.list_merges()
+    if not merges:
+        print("no merges")
+    for m in merges:
+        status = f" undone={m.undone_at.isoformat()}" if m.undone_at else ""
+        print(
+            f"{_printable(m.merge_id)} winner={_printable(m.winner_id)} "
+            f"losers={_printable(','.join(m.loser_ids))} score={m.score:.3f} "
+            f"reason={_printable(m.reason)}{status}"
+        )
+    return 0
+
+
+def _merges_undo(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        try:
+            record = engine.undo_merge(args.merge_id)
+        except MergeError as error:
+            _error(str(error))
+            return 1
+    print(f"undid merge {_printable(record.merge_id)}: restored {len(record.loser_ids)} entities")
+    return 0
+
+
 def _load(args: argparse.Namespace) -> Settings:
-    return load_settings(args.config, overrides={"db_path": args.db})
+    overrides: dict[str, object] = {"db_path": args.db}
+    if args.disable_gardener:
+        overrides["ablation"] = {"disable_gardener": True}
+    return load_settings(args.config, overrides=overrides)
 
 
 def _write_config(path: Path, db_path: str | None) -> bool:
