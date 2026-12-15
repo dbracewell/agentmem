@@ -1,5 +1,7 @@
 # Self-Healing Local Knowledge & Graph-RAG Synthesizer
 
+[![CI](https://github.com/dbracewell/agentmem/actions/workflows/ci.yml/badge.svg)](https://github.com/dbracewell/agentmem/actions/workflows/ci.yml)
+
 > An autonomous, local-first memory daemon and temporal knowledge graph engine that continuously extracts claims, resolves contradictions, and prunes stale beliefs on consumer hardware.
 
 ---
