@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
 MAX_FIELD = 200
 MAX_REASON = 500
 

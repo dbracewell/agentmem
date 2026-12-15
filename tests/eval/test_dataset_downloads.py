@@ -359,3 +359,51 @@ def test_timeout_and_midstream_read_error_produce_clean_dataset_error_without_pa
         _assert_clean_and_bounded(str(bench_err.value))
 
     assert _files(tmp_path) == []
+
+
+def test_download_file_rejects_dotdot_that_returns_inside_the_root(tmp_path):
+    base = tmp_path / "project"
+    base.mkdir()
+
+    with pytest.raises(ValueError):
+        _common.download_file(
+            "https://example.invalid/x.json",
+            Path("../../outside/../project/eval/data/x.json"),
+            base_dir=base,
+            max_bytes=100,
+            transport=_serve(),
+        )
+
+    assert not (tmp_path / "outside").exists()
+
+
+def test_graphrag_cross_origin_redirect_drops_credentials(tmp_path):
+    seen: dict[str, str | None] = {}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen[request.url.host] = request.headers.get("authorization")
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"location": "https://cdn.invalid/f.json"})
+        return httpx.Response(200, content=BODY)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handle), headers={"Authorization": "Bearer secret"}
+    )
+    graphrag_bench.download(tmp_path, ["medical"], client=client)
+
+    assert seen["huggingface.co"] == "Bearer secret"
+    assert seen["cdn.invalid"] is None
+
+
+def test_graphrag_malformed_location_is_a_dataset_error(tmp_path):
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": "https://exa mple:99999999/x"})
+
+    with pytest.raises(BenchError, match="download failed"):
+        graphrag_bench.download(tmp_path, ["medical"], client=_graphrag_client(handle))
+
+
+def test_unicode_line_separators_are_removed():
+    text = "a" + chr(0x2028) + "b" + chr(0x2029) + "c"
+
+    assert chr(0x2028) not in str(dataset_errors.DatasetError(Path("f"), text))

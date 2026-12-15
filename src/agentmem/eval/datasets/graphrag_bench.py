@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from agentmem.eval.datasets.errors import DatasetError, describe, read_text
+from agentmem.eval.datasets.errors import DatasetError, clean, describe, read_text
 from agentmem.eval.types import BenchInput, BenchItem
 from agentmem.models import QueryType
 
@@ -180,12 +180,21 @@ def download(
 
 def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.Response]:
     """Stream ``url``, following redirects by hand so that none can leave HTTPS."""
+    origin: tuple[str, str, int | None] | None = None
     for _ in range(_MAX_REDIRECTS + 1):
-        if httpx.URL(url).scheme != "https":
+        request = client.build_request("GET", url)
+        if request.url.scheme != "https":
             raise DatasetError(
                 destination, "refusing to download over a connection that is not HTTPS"
             )
-        with client.stream("GET", url, follow_redirects=False) as response:
+        here = (request.url.scheme, request.url.host, request.url.port)
+        if origin is not None and here != origin:
+            # Credentials set on the client belong to the first host, not a redirect target.
+            for name in ("authorization", "proxy-authorization", "cookie"):
+                request.headers.pop(name, None)
+        origin = here
+        response = client.send(request, stream=True, follow_redirects=False)
+        try:
             if not response.is_redirect:
                 yield response
                 return
@@ -193,6 +202,8 @@ def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.R
             if not location:
                 raise DatasetError(destination, "download failed: redirect without a location")
             url = str(response.url.join(location))
+        finally:
+            response.close()
     raise DatasetError(destination, "download failed: too many redirects")
 
 
@@ -218,7 +229,8 @@ def _fetch(client: httpx.Client, url: str, destination: Path, sha256: str | None
         if sha256 is not None and digest.hexdigest() != sha256.lower():
             raise DatasetError(destination, "does not match its pinned SHA-256; it was discarded")
         temporary.replace(destination)
-    except httpx.HTTPError as error:
-        raise DatasetError(destination, f"download failed: {error}; {_NETWORK_HINT}") from error
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as error:
+        detail = clean(f"{type(error).__name__}: {error}", 200)
+        raise DatasetError(destination, f"download failed: {detail}; {_NETWORK_HINT}") from error
     finally:
         temporary.unlink(missing_ok=True)

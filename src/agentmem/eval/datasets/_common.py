@@ -79,7 +79,12 @@ def download_file(
     root = (base_dir / DATA_DIR).resolve()
     target = base_dir / DATA_DIR / relative
     resolved = target.resolve()
-    if relative.is_absolute() or resolved == root or not resolved.is_relative_to(root):
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or resolved == root
+        or not resolved.is_relative_to(root)
+    ):
         raise ValueError(f"{clean(relative)!r} is not a path below {DATA_DIR}")
     partial: Path | None = None
     try:
