@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import duckdb
 import numpy as np
@@ -51,6 +51,18 @@ from agentmem.store.base import (
 from agentmem.store.migrate import Migration, has_table, migrate
 
 MEMORY = ":memory:"
+
+# The only statements `_provenance` can run; nothing is interpolated.
+_PROVENANCE_QUERIES: Mapping[str, str] = {
+    "claim_id": (
+        "SELECT * FROM claim_provenance WHERE claim_id = ? AND (live OR NOT ?) "
+        "ORDER BY added_at, claim_id, chunk_id, start_offset"
+    ),
+    "chunk_id": (
+        "SELECT * FROM claim_provenance WHERE chunk_id = ? AND (live OR NOT ?) "
+        "ORDER BY added_at, claim_id, chunk_id, start_offset"
+    ),
+}
 _READ_ONLY_META = frozenset({"schema_version", "embed_model_id", "embed_dim"})
 _VERSION_FIELDS = frozenset({"version_id", "claim_id", "tx_from", "tx_to"})
 _CLAIM_COLUMNS = tuple(Claim.model_fields)
@@ -664,17 +676,18 @@ class DuckDBStore:
             )
 
     def get_provenance(self, claim_id: str, *, live_only: bool = False) -> list[Provenance]:
-        return self._provenance("claim_id = ?", claim_id, live_only)
+        return self._provenance("claim_id", claim_id, live_only)
 
     def get_chunk_provenance(self, chunk_id: str, *, live_only: bool = False) -> list[Provenance]:
-        return self._provenance("chunk_id = ?", chunk_id, live_only)
+        return self._provenance("chunk_id", chunk_id, live_only)
 
-    def _provenance(self, condition: str, value: str, live_only: bool) -> list[Provenance]:
-        rows = self._rows(
-            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "  # noqa: S608 - callers pass literals
-            "ORDER BY added_at, claim_id, chunk_id, start_offset",
-            [value, live_only],
-        )
+    def _provenance(
+        self, column: Literal["claim_id", "chunk_id"], value: str, live_only: bool
+    ) -> list[Provenance]:
+        sql = _PROVENANCE_QUERIES.get(column)
+        if sql is None:
+            raise ValueError(f"unsupported provenance column: {column!r}")
+        rows = self._rows(sql, [value, live_only])
         return [Provenance.model_validate(row) for row in rows]
 
     def retire_provenance(self, doc_id: str) -> list[str]:
@@ -1078,9 +1091,19 @@ def _community(row: dict[str, Any]) -> Community:
 
 def _connect(database: str) -> duckdb.DuckDBPyConnection:
     try:
-        if database != MEMORY:
-            Path(database).parent.mkdir(parents=True, exist_ok=True)
-        return duckdb.connect(database)
+        if database == MEMORY:
+            return duckdb.connect(database)
+        path = Path(database)
+        directory = path.parent
+        new_directory = not directory.exists()
+        directory.mkdir(parents=True, exist_ok=True)
+        new_file = not path.exists()
+        if new_directory and os.name == "posix":
+            directory.chmod(0o700)  # only a directory this call created
+        connection = duckdb.connect(database)
+        if new_file and os.name == "posix":
+            path.chmod(0o600)
+        return connection
     except (OSError, duckdb.Error) as error:
         message = str(error).lower()
         # DuckDB's wording on POSIX and on Windows.
