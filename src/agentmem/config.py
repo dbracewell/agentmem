@@ -15,7 +15,6 @@ non-loopback ``base_url`` for a model that ends up with an API key from any laye
 
 import functools
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -41,6 +40,7 @@ from pydantic import (
 
 from agentmem.ids import new_id
 from agentmem.models import SourceKind, UtcDatetime
+from agentmem.netutil import is_loopback_host
 
 DEFAULT_CONFIG_FILE = "agentmem.toml"
 ENV_PREFIX = "AGENTMEM_"
@@ -415,13 +415,7 @@ def _table(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 
 def _is_loopback(base_url: str) -> bool:
-    host = httpx.URL(base_url).host
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return is_loopback_host(httpx.URL(base_url).host)
 
 
 def _read_file(path: str | os.PathLike[str] | None) -> dict[str, Any]:
