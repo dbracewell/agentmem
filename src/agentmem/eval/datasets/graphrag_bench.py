@@ -157,10 +157,11 @@ def download(
     ]
     for name in names:
         folder = (target / name).parent
-        folder.mkdir(parents=True, exist_ok=True)
-        # A symlink below eval/data must not send the files somewhere else.
+        # A symlink below eval/data must not send anything somewhere else, so check
+        # before creating: resolve() follows links whose target does not exist yet.
         if not folder.resolve().is_relative_to(data_dir.resolve()):
             raise DatasetError(folder, f"resolves to a place outside {data_dir}")
+        folder.mkdir(parents=True, exist_ok=True)
     own_client = client is None
     client = client or httpx.Client(timeout=60)
     try:
