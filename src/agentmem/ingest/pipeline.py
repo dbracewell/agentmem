@@ -19,19 +19,27 @@ from pathlib import Path
 from agentmem.clock import Clock, SystemClock
 from agentmem.config import IngestSettings
 from agentmem.embed.base import Embedder
+from agentmem.extract.extractor import ClaimExtractor
+from agentmem.extract.predicates import PredicateRegistry
+from agentmem.extract.resolver import EntityResolver
+from agentmem.extract.schema import ExtractedClaim
+from agentmem.extract.temporal_anchor import parse_temporal_anchor
 from agentmem.ingest.chunking import chunk_file
 from agentmem.ingest.hashing import text_hash
 from agentmem.ingest.loaders import LoadError, load_file
 from agentmem.models import (
     Chunk,
+    Claim,
     ClaimStatus,
     Document,
     IngestError,
     IngestLogEntry,
     IngestReport,
     LoadedFile,
+    Provenance,
     Source,
 )
+from agentmem.names import normalize_name
 from agentmem.store.base import Store
 
 logger = logging.getLogger(__name__)
@@ -50,6 +58,105 @@ _MAX_DETAIL_CHARS = 500
 
 def no_extraction(document: Document, chunk: Chunk) -> None:
     """The default extraction step: do nothing."""
+
+
+class ClaimExtractionStep:
+    """The extraction step: ask the model for claims, resolve entities, write claims.
+
+    Claims are written with provenance (the chunk, the quote and its offsets within the chunk text,
+    and the extractor model). A claim already stated in the store (same subject, predicate and
+    object) only gets another provenance record. Claims that fail validation are reported in
+    ``IngestReport.errors`` and ``claims_rejected``; a failed model call raises, so the chunk is
+    tried again at the next ingest of its file.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        extractor: ClaimExtractor,
+        resolver: EntityResolver,
+        predicates: PredicateRegistry,
+        *,
+        clock: Clock | None = None,
+    ) -> None:
+        self._store = store
+        self._extractor = extractor
+        self._resolver = resolver
+        self._predicates = predicates
+        self._clock = clock or SystemClock()
+
+    def __call__(self, document: Document, chunk: Chunk) -> IngestReport:
+        result = self._extractor.extract(chunk)
+        if result.error is not None:
+            raise RuntimeError(result.error)
+        report = IngestReport()
+        for item in result.rejected:
+            report.claims_rejected += 1
+            report.errors.append(
+                IngestError(path=document.path, message=f"claim {item.index}: {item.reason}")
+            )
+        for claim in result.claims:
+            try:
+                self._write(document, chunk, claim, result.model_id, report)
+            except ValueError as error:
+                report.claims_rejected += 1
+                report.errors.append(IngestError(path=document.path, message=str(error)))
+        return report
+
+    def _write(
+        self,
+        document: Document,
+        chunk: Chunk,
+        claim: ExtractedClaim,
+        model_id: str,
+        report: IngestReport,
+    ) -> None:
+        predicate = self._predicates.normalize(claim.predicate)
+        anchor = parse_temporal_anchor(claim.temporal_anchor)
+        subject = self._resolver.resolve(claim.subject, claim.subject_type)
+        object_entity = None
+        if claim.object_type is not None:
+            object_entity = self._resolver.resolve(claim.object, claim.object_type)
+        report.entities_created += int(subject.created)
+        report.entities_created += int(object_entity is not None and object_entity.created)
+
+        now = self._clock.now()
+        object_id = object_entity.entity.canonical_id if object_entity else None
+        object_norm = object_id or normalize_name(claim.object)
+        provenance = Provenance(
+            claim_id="",
+            chunk_id=chunk.chunk_id,
+            doc_id=document.doc_id,
+            start_offset=claim.start_offset,
+            end_offset=claim.end_offset,
+            quote=claim.quote,
+            extractor_model=model_id,
+            added_at=now,
+        )
+        for existing in self._store.list_claims(subject.entity.entity_id, predicate=predicate):
+            if (
+                existing.status is ClaimStatus.ACTIVE
+                and existing.object_norm == object_norm
+                and existing.object_entity_id == object_id
+            ):
+                self._store.add_provenance(
+                    provenance.model_copy(update={"claim_id": existing.claim_id})
+                )
+                return
+        new = Claim(
+            subject_id=subject.entity.canonical_id,
+            predicate=predicate,
+            object_entity_id=object_id,
+            object_literal=None if object_id else claim.object,
+            object_norm=object_norm,
+            valid_from=anchor.value or now,
+            valid_from_precision=anchor.precision,
+            tx_from=now,
+            confidence=claim.confidence,
+            last_referenced_at=now,
+        )
+        self._store.insert_claim(new, [provenance.model_copy(update={"claim_id": new.claim_id})])
+        report.claims_added += 1
 
 
 class IngestPipeline:
