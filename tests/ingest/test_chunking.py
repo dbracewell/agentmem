@@ -153,7 +153,7 @@ def test_text_without_break_points_is_cut_hard():
 
 @pytest.mark.parametrize("kind", list(SourceKind))
 def test_random_input_respects_cap_and_loses_nothing(kind):
-    rng = random.Random(0)
+    rng = random.Random(0)  # noqa: S311 - seeded test input, not cryptography
     tokens = ["a", "bb", "c" * 30, " ", "    ", "\n", "\n\n", "\r\n", "# ", "def ", "```", "---"]
     for _ in range(300):
         text = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 60)))

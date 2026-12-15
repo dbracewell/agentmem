@@ -1,0 +1,17 @@
+[
+  {
+    "id": "Medical-1",
+    "source": "Medical",
+    "question": "What symptom does blue fever cause?",
+    "answer": "A mild cough",
+    "question_type": "Fact Retrieval",
+    "evidence": ["It causes a mild cough"]
+  },
+  {
+    "id": "Medical-2",
+    "source": "Medical",
+    "question": "Summarize blue fever.",
+    "answer": "An invented illness with a mild cough, treated with rest.",
+    "question_type": "Contextual Summarize"
+  }
+]

@@ -8,7 +8,7 @@ import json
 import os
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -27,19 +27,23 @@ from agentmem.models import (
     Entity,
     EntityAlias,
     GardenerRun,
+    GraphStats,
     IngestLogEntry,
     LinkKind,
     Provenance,
     Source,
 )
 from agentmem.names import normalize_name
+from agentmem.store import temporal
 from agentmem.store.base import (
     ChunkHit,
     ClaimKey,
     DocumentWrite,
     EmbeddingMismatchError,
     EntityHit,
+    EntityName,
     StoreError,
+    TimelineEntry,
 )
 from agentmem.store.migrate import Migration, has_table, migrate
 
@@ -47,11 +51,6 @@ MEMORY = ":memory:"
 _READ_ONLY_META = frozenset({"schema_version", "embed_model_id", "embed_dim"})
 _VERSION_FIELDS = frozenset({"version_id", "claim_id", "tx_from", "tx_to"})
 _CLAIM_COLUMNS = tuple(Claim.model_fields)
-# The ids of all entities that share a canonical_id with the entity given as parameter.
-_GROUP = (
-    "SELECT entity_id FROM entities WHERE canonical_id = "
-    "(SELECT canonical_id FROM entities WHERE entity_id = ?)"
-)
 
 
 class DuckDBStore:
@@ -139,6 +138,9 @@ class DuckDBStore:
         self.close()
 
     # --- connections ---------------------------------------------------------
+
+    def transaction(self) -> AbstractContextManager[object]:
+        return self._transaction()
 
     def _cursor(self) -> duckdb.DuckDBPyConnection:
         with self._cursor_lock:
@@ -405,7 +407,7 @@ class DuckDBStore:
 
     def list_entity_members(self, entity_id: str) -> list[Entity]:
         return self._entities(
-            f"SELECT * FROM entities WHERE entity_id IN ({_GROUP}) "
+            f"SELECT * FROM entities WHERE entity_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "ORDER BY created_at, entity_id",
             [entity_id],
         )
@@ -420,6 +422,18 @@ class DuckDBStore:
             ") AND (CAST(? AS TEXT) IS NULL OR type = ?) ORDER BY created_at, entity_id",
             [norm, norm, type, type],
         )
+
+    def list_entity_names(self) -> list[EntityName]:
+        rows = self._rows(
+            "SELECT c.entity_id AS canonical_id, c.type, n.norm_name FROM ("
+            "SELECT canonical_id, norm_name FROM entities "
+            "UNION SELECT e.canonical_id, a.norm_alias FROM entity_aliases a "
+            "JOIN entities e ON e.entity_id = a.entity_id"
+            ") n JOIN entities c ON c.entity_id = n.canonical_id "
+            "ORDER BY c.created_at, c.entity_id, n.norm_name",
+            [],
+        )
+        return [EntityName(**row) for row in rows]
 
     def add_alias(self, alias: EntityAlias) -> None:
         norm = normalize_name(alias.norm_alias)
@@ -438,7 +452,7 @@ class DuckDBStore:
 
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         rows = self._rows(
-            f"SELECT * FROM entity_aliases WHERE entity_id IN ({_GROUP}) "
+            f"SELECT * FROM entity_aliases WHERE entity_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "ORDER BY added_at, norm_alias, entity_id",
             [entity_id],
         )
@@ -485,7 +499,7 @@ class DuckDBStore:
         values["valid_from_precision"] = claim.valid_from_precision.value
         values["status"] = claim.status.value
         cursor.execute(
-            f"INSERT INTO claims ({', '.join(_CLAIM_COLUMNS)}) "
+            f"INSERT INTO claims ({', '.join(_CLAIM_COLUMNS)}) "  # noqa: S608 - model field names
             f"VALUES ({', '.join('?' * len(_CLAIM_COLUMNS))})",
             [values[column] for column in _CLAIM_COLUMNS],
         )
@@ -538,19 +552,14 @@ class DuckDBStore:
         self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
     ) -> list[Claim]:
         return self._claims(
-            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) "
+            f"SELECT * FROM claims WHERE subject_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "AND (CAST(? AS TEXT) IS NULL OR predicate = ?) AND (? OR tx_to IS NULL) "
             "ORDER BY valid_from, tx_from, tx_to NULLS LAST, version_id",
             [entity_id, predicate, predicate, include_history],
         )
 
     def find_active(self, key: ClaimKey) -> list[Claim]:
-        return self._claims(
-            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) AND predicate = ? "
-            "AND tx_to IS NULL AND valid_to IS NULL AND status = ? "
-            "ORDER BY valid_from, tx_from, version_id",
-            [key.subject_id, key.predicate, ClaimStatus.ACTIVE.value],
-        )
+        return self.query_current(key.subject_id, predicate=key.predicate)
 
     def list_unconsolidated_keys(self, *, limit: int | None = None) -> list[ClaimKey]:
         sql = (
@@ -574,6 +583,45 @@ class DuckDBStore:
 
     def _claims(self, sql: str, parameters: Sequence[Any]) -> list[Claim]:
         return [Claim.model_validate(row) for row in self._rows(sql, parameters)]
+
+    # --- bitemporal queries --------------------------------------------------
+
+    def query_current(
+        self, entity_id: str, *, predicate: str | None = None, known_at: datetime | None = None
+    ) -> list[Claim]:
+        return self._claims(*temporal.current(entity_id, predicate=predicate, known_at=known_at))
+
+    def query_as_of(
+        self,
+        entity_id: str,
+        valid_at: datetime,
+        *,
+        predicate: str | None = None,
+        known_at: datetime | None = None,
+    ) -> list[Claim]:
+        return self._claims(
+            *temporal.as_of(entity_id, valid_at, predicate=predicate, known_at=known_at)
+        )
+
+    def query_timeline(
+        self, entity_id: str, *, predicate: str | None = None
+    ) -> list[TimelineEntry]:
+        claims: dict[str, Claim] = {}
+        links: dict[str, list[ClaimLink]] = {}
+        for row in self._rows(*temporal.timeline(entity_id, predicate=predicate)):
+            target, linked_at = row.pop("link_to"), row.pop("link_tx_from")
+            claim = claims.setdefault(row["version_id"], Claim.model_validate(row))
+            found = links.setdefault(claim.version_id, [])
+            if target is not None:
+                found.append(
+                    ClaimLink(
+                        from_claim_id=claim.claim_id,
+                        to_claim_id=target,
+                        kind=LinkKind.SUPERSEDED_BY,
+                        tx_from=linked_at,
+                    )
+                )
+        return [TimelineEntry(claim, tuple(links[version])) for version, claim in claims.items()]
 
     # --- provenance and links ------------------------------------------------
 
@@ -622,7 +670,7 @@ class DuckDBStore:
 
     def _provenance(self, condition: str, value: str, live_only: bool) -> list[Provenance]:
         rows = self._rows(
-            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "
+            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "  # noqa: S608 - callers pass literals
             "ORDER BY added_at, claim_id, chunk_id, start_offset",
             [value, live_only],
         )
@@ -688,7 +736,7 @@ class DuckDBStore:
         if query is None:
             return []
         sql = (
-            "SELECT * FROM (SELECT *, "
+            "SELECT * FROM (SELECT *, "  # noqa: S608 - only the integer embed_dim is interpolated
             f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
             "FROM chunks WHERE embedding IS NOT NULL AND (? OR tx_to IS NULL)) "
             "WHERE NOT isnan(score) ORDER BY score DESC, chunk_id"
@@ -705,7 +753,7 @@ class DuckDBStore:
         if query is None:
             return []
         sql = (
-            "SELECT c.*, best.score FROM ("
+            "SELECT c.*, best.score FROM ("  # noqa: S608 - only the integer embed_dim is interpolated
             "SELECT canonical_id, max(score) AS score FROM (SELECT canonical_id, "
             f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
             "FROM entities WHERE embedding IS NOT NULL) "
@@ -792,6 +840,22 @@ class DuckDBStore:
             GardenerRun.model_validate({**row, "stats": json.loads(row["stats"])}) for row in rows
         ]
 
+    def graph_stats(self) -> GraphStats:
+        rows = self._rows(
+            "SELECT "
+            "(SELECT count(*) FROM documents WHERE tx_to IS NULL) AS documents, "
+            "(SELECT count(*) FROM chunks WHERE tx_to IS NULL) AS chunks, "
+            "(SELECT count(*) FROM entities WHERE canonical_id = entity_id) AS entities, "
+            "(SELECT count(*) FROM entities WHERE canonical_id <> entity_id) AS merged_entities, "
+            "(SELECT count(DISTINCT claim_id) FROM claims WHERE tx_to IS NULL) AS claims, "
+            "(SELECT count(DISTINCT claim_id) FROM claims "
+            "WHERE tx_to IS NULL AND status = ?) AS active_claims, "
+            "(SELECT count(*) FROM claims) AS claim_versions, "
+            "(SELECT count(*) FROM communities) AS communities",
+            [ClaimStatus.ACTIVE.value],
+        )
+        return GraphStats.model_validate(rows[0])
+
     def add_run(self, manifest: RunManifest) -> None:
         with self._transaction() as cursor:
             cursor.execute(
@@ -810,9 +874,11 @@ def _connect(database: str) -> duckdb.DuckDBPyConnection:
             Path(database).parent.mkdir(parents=True, exist_ok=True)
         return duckdb.connect(database)
     except (OSError, duckdb.Error) as error:
-        if "lock" in str(error).lower():
+        message = str(error).lower()
+        # DuckDB's wording on POSIX and on Windows.
+        if "could not set lock" in message or "used by another process" in message:
             raise StoreError(
-                f"database {database} is in use by another process (is `agentmem serve` running?)"
+                f"database is in use by `agentmem serve` or another process: {database}"
             ) from error
         raise StoreError(f"cannot open database {database}: {error}") from error
 

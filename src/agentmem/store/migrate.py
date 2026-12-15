@@ -48,7 +48,7 @@ def has_table(connection: duckdb.DuckDBPyConnection, name: str) -> bool:
         "AND table_name = ?",
         [name],
     ).fetchone()
-    return row[0] > 0
+    return row is not None and row[0] > 0
 
 
 def applied_versions(connection: duckdb.DuckDBPyConnection) -> set[int]:

@@ -494,3 +494,20 @@ def test_sql_injection_payloads_across_methods(store, fixed_clock):
     )
     store.add_run(manifest)
     assert store.get_run(payload) == manifest
+
+
+def test_transaction_commits_and_rolls_back_atomically(store, fixed_clock):
+    source = Source(root_path="/notes", kind=SourceKind.MARKDOWN, added_at=fixed_clock.now())
+    with store.transaction():
+        store.add_source(source)
+        store.set_meta("tx_ok", "1")
+    assert store.get_source(source.source_id) == source
+    assert store.get_meta("tx_ok") == "1"
+
+    with pytest.raises(RuntimeError, match="abort"), store.transaction():
+        store.set_meta("tx_rolled_back", "yes")
+        store.put_document(document(fixed_clock, path="rolled.md"), [chunk(0, "gone")])
+        raise RuntimeError("abort")
+
+    assert store.get_meta("tx_rolled_back") is None
+    assert store.get_current_document("rolled.md") is None
