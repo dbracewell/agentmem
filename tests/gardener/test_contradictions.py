@@ -618,3 +618,73 @@ def test_second_run_is_idempotent_for_multi_valued_bridged_objects(
     assert resolver.resolve([key]) == ResolveReport()
     assert snapshot(store, ids) == after
     assert [c.claim_id for c in store.find_active(key)] == [canonical]
+
+
+def test_reordered_unknown_winner_becomes_active_after_earlier_tx_claim_arrives(
+    store, fixed_clock, ada
+):
+    """A previously superseded claim that wins after reordering must be reopened as active."""
+
+    def insert_at(obj, valid_from, precision, tx_from):
+        claim = Claim(
+            subject_id=ada.entity_id,
+            predicate="works_at",
+            object_literal=obj,
+            object_norm=obj,
+            valid_from=valid_from,
+            valid_from_precision=precision,
+            tx_from=tx_from,
+            confidence=0.6,
+        )
+        doc = Document(
+            source_id="src", path=claim.claim_id, content_hash=obj, mtime=tx_from, tx_from=tx_from
+        )
+        chunk = Chunk(ord=0, text=obj, text_hash=obj, start_offset=0, end_offset=len(obj))
+        stored_chunk = store.put_document(doc, [chunk]).chunks[0]
+        store.insert_claim(
+            claim,
+            [
+                Provenance(
+                    claim_id=claim.claim_id,
+                    chunk_id=stored_chunk.chunk_id,
+                    doc_id=stored_chunk.doc_id,
+                    extractor_model="fake",
+                    added_at=tx_from,
+                )
+            ],
+        )
+        return claim.claim_id
+
+    base = fixed_clock.now()
+    t1, t2, t3 = (base + timedelta(hours=h) for h in (1, 2, 3))
+    y2025 = datetime(2025, 1, 1, tzinfo=UTC)
+    y2026 = datetime(2026, 1, 1, tzinfo=UTC)
+    key = ClaimKey(ada.entity_id, "works_at")
+    resolver = ContradictionResolver(store, PredicateRegistry.load())
+
+    # First resolve supersedes ``globex`` (unknown date, older mtime) with ``acme`` (known 2025).
+    globex = insert_at("globex", Y2023, TimePrecision.UNKNOWN, t2)
+    acme = insert_at("acme", y2025, TimePrecision.DAY, t3)
+    fixed_clock.set(base + timedelta(hours=4))
+    resolver.resolve([key])
+    assert store.get_claim(globex).status is ClaimStatus.SUPERSEDED
+
+    # An earlier-tx unknown-date claim (e.g. brought in by a subject entity merge) has a later
+    # mtime than ``acme``, placing both unknown claims after ``acme`` with ``globex`` winning
+    # on later ``tx_from``.
+    initech = insert_at("initech", y2026, TimePrecision.UNKNOWN, t1)
+    ids = [globex, acme, initech]
+
+    fixed_clock.advance(timedelta(hours=1))
+    resolver.resolve([key])
+
+    active = store.find_active(key)
+    assert [c.claim_id for c in active] == [globex]
+    assert active[0].valid_to is None
+    assert store.get_claim(acme).status is ClaimStatus.SUPERSEDED
+    assert store.get_claim(initech).status is ClaimStatus.SUPERSEDED
+
+    after = snapshot(store, ids)
+    fixed_clock.advance(timedelta(hours=1))
+    assert resolver.resolve([key]) == ResolveReport()
+    assert snapshot(store, ids) == after
