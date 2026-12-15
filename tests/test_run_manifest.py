@@ -1,11 +1,15 @@
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from agentmem import config as config_module
+from agentmem.cli import main
 from agentmem.config import Settings, git_sha, manifest_dict
 from agentmem.embed.hashing import HashingEmbedder
 from agentmem.engine import MemoryEngine
+from agentmem.store.duckdb_store import DuckDBStore
 
 
 def _settings(tmp_path: Path, **extra: object) -> Settings:
@@ -72,3 +76,69 @@ def test_manifest_dict_keys(tmp_path: Path) -> None:
     data = manifest_dict(_settings(tmp_path))
     assert set(data) == {"config_hash", "flags", "model_ids", "seed", "git_sha"}
     assert data["seed"] == 7
+
+
+def test_stored_hashes_are_stable_and_flag_sensitive(tmp_path: Path) -> None:
+    plain = _settings(tmp_path)
+    flagged = _settings(tmp_path, ablation={"tiering_mode": "tiered"})
+    with _open(plain):
+        pass
+    with _open(plain):
+        pass
+    with _open(flagged):
+        pass
+    with DuckDBStore(tmp_path / "m.duckdb") as store:
+        runs = store.list_runs()
+    assert len(runs) == 3
+    plain_hashes = {run.config_hash for run in runs if run.flags.tiering_mode == "all-small"}
+    tiered_hashes = {run.config_hash for run in runs if run.flags.tiering_mode == "tiered"}
+    assert len(plain_hashes) == 1 and len(tiered_hashes) == 1
+    assert plain_hashes != tiered_hashes
+
+
+def test_git_sha_is_repo_head() -> None:
+    done = subprocess.run(  # noqa: S603,S607 - the same fixed argv the helper uses
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if done.returncode != 0:  # not run inside a repository
+        pytest.skip("not a git repository")
+    assert git_sha() == done.stdout.strip()
+
+
+def test_git_sha_is_read_once_per_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config_module._git_sha_in.cache_clear()
+    calls: list[object] = []
+    real_run = config_module.subprocess.run
+
+    def counting_run(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(config_module.subprocess, "run", counting_run)
+    assert git_sha() == git_sha()
+    assert len(calls) == 1
+    config_module._git_sha_in.cache_clear()
+
+
+def test_one_shot_cli_command_writes_one_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+    (tmp_path / "agentmem.toml").write_text('seed = 3\n\n[embedding]\nprovider = "hashing"\n')
+    assert main(["--config", "agentmem.toml", "init"]) == 0
+    with DuckDBStore(tmp_path / ".agentmem" / "memory.duckdb") as store:
+        runs = store.list_runs()
+    assert len(runs) == 1
+    assert runs[0].seed == 3
+    assert runs[0].config_hash
+    assert runs[0].model_ids
