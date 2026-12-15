@@ -1,0 +1,42 @@
+[
+  {
+    "question_id": "ku1",
+    "question_type": "knowledge-update",
+    "question": "Where does the user live?",
+    "answer": "Porto",
+    "question_date": "2023/06/01 (Thu) 09:00",
+    "haystack_session_ids": ["s2", "s1", "empty"],
+    "haystack_dates": ["2023/05/20 (Sat) 02:21", "2023/01/03 (Tue) 18:05", "2023/02/01 (Wed) 10:00"],
+    "haystack_sessions": [
+      [{"role": "user", "content": "I moved to Porto.", "has_answer": true}],
+      [
+        {"role": "user", "content": "I live in Lyon."},
+        {"role": "assistant", "content": "Noted."}
+      ],
+      []
+    ],
+    "answer_session_ids": ["s2"]
+  },
+  {
+    "question_id": "tr1",
+    "question_type": "temporal-reasoning",
+    "question": "How many days passed between the two trips?",
+    "answer": 12,
+    "question_date": "2023/04/01 (Sat) 12:00",
+    "haystack_session_ids": ["a"],
+    "haystack_dates": ["2023/03/01 (Wed) 08:30"],
+    "haystack_sessions": [[{"role": "user", "content": "Two trips, 12 days apart."}]],
+    "answer_session_ids": ["a"]
+  },
+  {
+    "question_id": "ms1_abs",
+    "question_type": "multi-session",
+    "question": "How many cats does the user have?",
+    "answer": "You did not mention any cats.",
+    "question_date": "2023/04/01 (Sat) 12:00",
+    "haystack_session_ids": ["a"],
+    "haystack_dates": ["2023/03/01 (Wed) 08:30"],
+    "haystack_sessions": [[{"role": "user", "content": "I have a dog."}]],
+    "answer_session_ids": ["a"]
+  }
+]
