@@ -17,6 +17,7 @@ from agentmem.models import (
     Entity,
     EntityAlias,
     GardenerRun,
+    GraphStats,
     IngestLogEntry,
     LinkKind,
     Model,
@@ -308,6 +309,12 @@ class Store(Protocol):
 
         Each appears once, scored by the closest embedding among the entities merged with it.
         """
+        ...
+
+    # --- statistics ----------------------------------------------------------
+
+    def graph_stats(self) -> GraphStats:
+        """Current documents, chunks and claims, all entities and claim versions."""
         ...
 
     # --- logs and runs -------------------------------------------------------
