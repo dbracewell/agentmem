@@ -77,7 +77,9 @@ def test_rapid_events_for_one_path_ingest_once(engine, tmp_path, monkeypatch):
     watcher, ticker = make(engine, tmp_path)
     calls: list[str] = []
     real = engine.ingest_path
-    monkeypatch.setattr(engine, "ingest_path", lambda p: calls.append(str(p)) or real(p))
+    monkeypatch.setattr(
+        engine, "ingest_path", lambda p, **kw: calls.append(str(p)) or real(p, **kw)
+    )
 
     for _ in range(5):
         watcher.notify(note)
@@ -110,10 +112,10 @@ def test_failing_ingest_is_logged_and_does_not_stop_processing(
     watcher, ticker = make(engine, tmp_path)
     real = engine.ingest_path
 
-    def flaky(path):
+    def flaky(path, **kwargs):
         if str(path) == str(bad):
             raise RuntimeError("boom")
-        return real(path)
+        return real(path, **kwargs)
 
     monkeypatch.setattr(engine, "ingest_path", flaky)
     watcher.notify(bad)
@@ -132,7 +134,7 @@ def test_worker_thread_survives_a_failing_ingest(engine, tmp_path, monkeypatch, 
     watcher = SourceWatcher(engine, [SourceConfig(path=str(tmp_path))], debounce_seconds=0.0)
     real = engine.ingest_path
 
-    def boom(path):
+    def boom(path, **kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(engine, "ingest_path", boom)
