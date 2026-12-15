@@ -208,3 +208,73 @@ def test_remove_merge_alias_keeps_extracted_aliases(store, fixed_clock, add_enti
     store.add_alias(EntityAlias(entity_id=a.entity_id, alias="al", norm_alias="al", added_at=now))
     assert store.remove_merge_alias(a.entity_id, "al") is False
     assert len(store.list_aliases(a.entity_id)) == 1
+
+
+def test_undo_reopens_claims_the_merge_had_superseded(
+    store, fixed_clock, add_entity, add_claim
+):
+    """AC3 in the AC5 scenario: undo restores the claim results the merge changed."""
+    a, b = add_entity("a"), add_entity("b")
+    old = add_claim(a, "acme", valid_from=datetime(2019, 1, 1, tzinfo=UTC))
+    new = add_claim(b, "globex", valid_from=datetime(2022, 1, 1, tzinfo=UTC))
+    resolve(store, REGISTRY, [ClaimKey(a.entity_id, "works_at"), ClaimKey(b.entity_id, "works_at")])
+    record = merge_(store, fixed_clock, a, [b], registry=REGISTRY)
+    assert store.get_claim(old).status is ClaimStatus.SUPERSEDED
+
+    fixed_clock.advance(timedelta(hours=1))
+    undo(store, record.merge_id, registry=REGISTRY)
+
+    assert store.get_claim(old).status is ClaimStatus.ACTIVE
+    assert store.get_claim(old).valid_to is None
+    assert store.get_claim(old).cause is None
+    assert store.get_claim(new).status is ClaimStatus.ACTIVE
+    assert {c.object_literal for c in store.list_claims(a.entity_id)} == {"acme"}
+    assert {c.object_literal for c in store.list_claims(b.entity_id)} == {"globex"}
+    assert {c.object_literal for c in store.query_current(a.entity_id, predicate="works_at")} == {
+        "acme"
+    }
+    assert {c.object_literal for c in store.query_current(b.entity_id, predicate="works_at")} == {
+        "globex"
+    }
+
+
+def test_undo_restores_every_loser_of_a_multi_loser_merge(
+    store, fixed_clock, add_entity, add_claim
+):
+    a, b, c = add_entity("a"), add_entity("b"), add_entity("c")
+    add_claim(a, "x", "lives_in")
+    add_claim(b, "y", "knows")
+    add_claim(c, "z", "studies")
+    before = (
+        state(store, a, b, c),
+        store.list_aliases(a.entity_id),
+        store.list_aliases(b.entity_id),
+        store.list_aliases(c.entity_id),
+        store.list_claims(a.entity_id),
+        store.list_claims(b.entity_id),
+        store.list_claims(c.entity_id),
+    )
+
+    record = merge(store, a.entity_id, [b.entity_id, c.entity_id], "t", 0.9, clock=fixed_clock)
+    assert record.loser_ids == [b.entity_id, c.entity_id]
+    assert len(store.list_claims(a.entity_id)) == 3
+    fixed_clock.advance(timedelta(hours=1))
+
+    undone = undo(store, record.merge_id, registry=REGISTRY)
+    assert undone.undone_at is not None
+    after = (
+        state(store, a, b, c),
+        store.list_aliases(a.entity_id),
+        store.list_aliases(b.entity_id),
+        store.list_aliases(c.entity_id),
+        store.list_claims(a.entity_id),
+        store.list_claims(b.entity_id),
+        store.list_claims(c.entity_id),
+    )
+    def strip(claims):
+        return [(c.claim_id, c.object_norm, c.status, c.valid_to) for c in claims]
+
+    assert after[:4] == before[:4]
+    assert all(strip(p) == strip(q) for p, q in zip(after[4:], before[4:], strict=True))
+    assert [e.entity_id for e in store.find_entities("b")] == [b.entity_id]
+    assert [e.entity_id for e in store.find_entities("c")] == [c.entity_id]
