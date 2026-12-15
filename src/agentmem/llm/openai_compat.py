@@ -5,8 +5,11 @@ fixed text, status codes and exception class names: request headers, server repl
 underlying exception messages can all carry the API key.
 """
 
+import ipaddress
+import json
 import os
 import re
+import time
 from collections.abc import Mapping
 from typing import Any, Self
 
@@ -17,6 +20,20 @@ from agentmem.llm.base import LLMError, parse_json_object
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_CONNECT_TIMEOUT = 10.0
+_RETRIES = 2
+_BACKOFF_SECONDS = 0.1
+
+
+def _is_loopback_ip(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        return address.is_loopback
+    except ValueError:
+        return False
 
 
 class OpenAICompatibleClient:
@@ -39,12 +56,24 @@ class OpenAICompatibleClient:
         self._model = settings.model
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
+        loopback = url.host.lower() in _LOOPBACK_HOSTS or _is_loopback_ip(url.host)
+        if key and url.scheme != "https" and not loopback:
+            raise LLMError(
+                "refusing to send an API key over plain http to a non-loopback host; "
+                "use an https base_url"
+            )
+        headers = {"Accept-Encoding": "identity"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         self._http = httpx.Client(
-            headers={"Authorization": f"Bearer {key}"} if key else {},
-            timeout=settings.timeout_seconds,
+            headers=headers,
+            timeout=httpx.Timeout(
+                settings.timeout_seconds, connect=min(settings.timeout_seconds, _CONNECT_TIMEOUT)
+            ),
+            follow_redirects=False,
             transport=transport,
             # A local model server must not be reached through HTTP_PROXY.
-            trust_env=url.host not in _LOOPBACK_HOSTS,
+            trust_env=not loopback,
         )
 
     @property
@@ -80,21 +109,55 @@ class OpenAICompatibleClient:
             "temperature": self._temperature,
             **extra,
         }
+        for attempt in range(_RETRIES + 1):
+            try:
+                status, data = self._post(body)
+                break
+            except httpx.TimeoutException as error:
+                # Only retry when the request was never sent: after a read or write timeout the
+                # server may still be generating, and a retry would double the work.
+                if attempt < _RETRIES and isinstance(
+                    error, httpx.ConnectTimeout | httpx.PoolTimeout
+                ):
+                    time.sleep(_BACKOFF_SECONDS * (attempt + 1))
+                    continue
+                raise LLMError("the model request timed out") from None
+            except _ResponseTooLarge:
+                raise LLMError("the model server reply is larger than the size limit") from None
+            except httpx.HTTPError as error:
+                raise LLMError(f"the model request failed ({type(error).__name__})") from None
+        if not 200 <= status < 300:
+            raise LLMError(f"the model server returned HTTP {status}")
         try:
-            response = self._http.post(self._url, json=body)
-        except httpx.TimeoutException:
-            raise LLMError("the model request timed out") from None
-        except httpx.HTTPError as error:
-            raise LLMError(f"the model request failed ({type(error).__name__})") from None
-        if not response.is_success:
-            raise LLMError(f"the model server returned HTTP {response.status_code}")
-        try:
-            content = response.json()["choices"][0]["message"]["content"]
+            content = json.loads(data)["choices"][0]["message"]["content"]
         except (ValueError, LookupError, TypeError, RecursionError):
             raise LLMError("the model server reply is not a chat completion") from None
         if not isinstance(content, str):
             raise LLMError("the model server reply has no text content")
         return content
+
+    def _post(self, body: dict[str, Any]) -> tuple[int, bytes]:
+        """Send the request and read at most ``_MAX_RESPONSE_BYTES`` of the reply."""
+        with self._http.stream("POST", self._url, json=body) as response:
+            if not response.is_success:
+                return response.status_code, b""
+            declared = response.headers.get("content-length", "")
+            if declared.isascii() and declared.isdigit():
+                if len(declared) > 15 or int(declared) > _MAX_RESPONSE_BYTES:
+                    raise _ResponseTooLarge
+            chunks: list[bytes] = []
+            size = 0
+            # The cap applies to decoded bytes, so a compressed reply cannot expand past it.
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > _MAX_RESPONSE_BYTES:
+                    raise _ResponseTooLarge
+                chunks.append(chunk)
+            return response.status_code, b"".join(chunks)
+
+
+class _ResponseTooLarge(Exception):
+    pass
 
 
 def _endpoint(base_url: str) -> httpx.URL:

@@ -413,7 +413,7 @@ def test_second_run_is_idempotent_when_unknown_claim_adopts_known_date(store, ad
 
 @pytest.mark.parametrize("seed", range(40))
 def test_second_run_changes_nothing_for_mixed_histories(store, add_claim, run, ada, seed):
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - seeded test data, not security
     dates = [None, Y2019, Y2021, Y2023, datetime(2035, 1, 1, tzinfo=UTC)]
     ids = []
     for _ in range(8):
@@ -470,7 +470,7 @@ def test_a_bridged_object_is_one_claim_in_any_order(
 
 @pytest.mark.parametrize("seed", range(40))
 def test_second_run_changes_nothing_for_mixed_spellings(store, add_claim, run, add_entity, seed):
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - seeded test data, not security
     acme = add_entity("acme")
     inc = add_entity("acme inc", canonical_id=acme.entity_id)
     spellings = [

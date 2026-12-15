@@ -28,6 +28,7 @@ import httpx
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SecretStr,
@@ -114,10 +115,24 @@ class SourceConfig(Section):
         return self
 
 
+def _reject_empty_path(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        raise ValueError("must not be empty")
+    return value
+
+
+def _default_cache_dir() -> Path:
+    return Path.home() / ".cache" / "agentmem"
+
+
 class EmbeddingSettings(Section):
     provider: Literal["fastembed", "hashing"] = "fastembed"
     model: NonEmptyStr = "BAAI/bge-small-en-v1.5"
     dim: PositiveInt = 384
+    cache_dir: Annotated[UserPath, BeforeValidator(_reject_empty_path)] = Field(
+        default_factory=_default_cache_dir
+    )
+    """Where fastembed keeps downloaded models; created with owner-only permissions."""
 
 
 class ModelSettings(Section):
@@ -214,11 +229,23 @@ class Settings(Section):
     decay: DecaySettings = Field(default_factory=DecaySettings)
     ablation: AblationSettings = Field(default_factory=AblationSettings)
 
+    @model_validator(mode="after")
+    def _cache_outside_sources(self) -> Self:
+        cache = self.embedding.cache_dir.resolve()
+        for source in self.sources:
+            root = source.path.resolve()
+            if cache == root or root in cache.parents:
+                raise ValueError(
+                    f"embedding.cache_dir must not be inside the ingested source {source.path}"
+                )
+        return self
+
     def config_hash(self) -> str:
         """SHA-256 of the settings, without API keys, for run manifests."""
         keys = {"api_key"}
         models = {name: keys for name in ModelsSettings.model_fields}
-        data = self.model_dump(mode="json", exclude={"models": models})
+        # cache_dir is machine-specific and does not change results.
+        data = self.model_dump(mode="json", exclude={"models": models, "embedding": {"cache_dir"}})
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -270,6 +297,10 @@ def _check_implicit_file(
     ``above`` holds the layers over the file, and ``settings`` the validated result.
     """
     problems = []
+    if "cache_dir" in _table(file_data, "embedding") and "cache_dir" not in _table(
+        above, "embedding"
+    ):
+        problems.append("  embedding.cache_dir is set")
     # Validation only saw the merged data: a higher layer may have replaced or nulled any
     # table, so the file's own values need not have the expected types.
     for name, table in _table(file_data, "models").items():

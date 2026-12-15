@@ -93,9 +93,7 @@ class ClaimExtractor:
         return result
 
 
-def _validate(
-    reply: dict[str, Any], text: str
-) -> tuple[list[ExtractedClaim], list[RejectedClaim]]:
+def _validate(reply: dict[str, Any], text: str) -> tuple[list[ExtractedClaim], list[RejectedClaim]]:
     """Check each claim on its own, so one bad claim does not lose the others."""
     if set(reply) != {"claims"} or not isinstance(reply["claims"], list):
         raise _BadReply('the reply must be an object with only a "claims" list')

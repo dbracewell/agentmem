@@ -12,9 +12,18 @@ from agentmem.clock import Clock, SystemClock
 from agentmem.config import DEFAULT_CONFIG_FILE, Settings
 from agentmem.embed.base import Embedder
 from agentmem.embed.factory import create_embedder, embedding_identity
+from agentmem.extract.extractor import ClaimExtractor
+from agentmem.extract.predicates import PredicateRegistry
+from agentmem.extract.resolver import EntityResolver
 from agentmem.ingest.loaders import detect_kind
-from agentmem.ingest.pipeline import IngestPipeline, add_report
-from agentmem.llm.routing import ModelRouter
+from agentmem.ingest.pipeline import (
+    ClaimExtractionStep,
+    ExtractStep,
+    IngestPipeline,
+    add_report,
+    no_extraction,
+)
+from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import GraphStats, IngestError, IngestReport
 from agentmem.store.duckdb_store import DuckDBStore
 
@@ -40,7 +49,23 @@ class MemoryEngine:
         self._store = store
         self._embedder = embedder
         self._router = router
-        self._pipeline = IngestPipeline(store, embedder, settings=settings.ingest, clock=clock)
+        step: ExtractStep = no_extraction
+        if router is None:
+            logger.info("no model router: claims are not extracted")
+        else:
+            step = ClaimExtractionStep(
+                store,
+                ClaimExtractor(
+                    router.client(TaskClass.EXTRACTION),
+                    max_retries=settings.extraction.max_retries,
+                ),
+                EntityResolver(store, embedder, settings.resolver, clock=clock),
+                PredicateRegistry.load(),
+                clock=clock,
+            )
+        self._pipeline = IngestPipeline(
+            store, embedder, settings=settings.ingest, clock=clock, extract=step
+        )
 
     @classmethod
     def open(
@@ -89,11 +114,15 @@ class MemoryEngine:
                 IngestError(path=str(error.filename), message=f"cannot read: {error.strerror}")
             )
 
+        cache = self.settings.embedding.cache_dir.resolve()
+
         for folder, directories, names in os.walk(target, onerror=unreadable):
             directories[:] = sorted(
                 name
                 for name in directories
-                if not name.startswith(".") and name not in _SKIPPED_DIRS
+                if not name.startswith(".")
+                and name not in _SKIPPED_DIRS
+                and Path(folder, name).resolve() != cache
             )
             for name in sorted(names):
                 file = Path(folder, name)
@@ -116,6 +145,10 @@ class MemoryEngine:
             if document.path == target or document.path.startswith(prefix):
                 add_report(report, self._pipeline.delete_file(document.path))
         return report
+
+    def document_paths(self) -> list[str]:
+        """The paths of the files that are currently ingested."""
+        return [document.path for document in self._store.list_current_documents()]
 
     def stats(self) -> GraphStats:
         return self._store.graph_stats()

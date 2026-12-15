@@ -46,9 +46,7 @@ def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkey
         '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "k"\n',
     ],
 )
-def test_implicit_untrusted_config_rejected_until_passed_with_flag(
-    model_toml, project, capsys
-):
+def test_implicit_untrusted_config_rejected_until_passed_with_flag(model_toml, project, capsys):
     (project / "agentmem.toml").write_text('[embedding]\nprovider = "hashing"\n' + model_toml)
     note = project / "note.md"
     note.write_text("hello")
@@ -333,9 +331,7 @@ def test_cli_entrypoint_process_exit_codes(project):
     ok = subprocess.run([agentmem_bin, "--help"], capture_output=True, text=True, check=False)
     assert ok.returncode == 0
 
-    usage = subprocess.run(
-        [agentmem_bin, "ingest"], capture_output=True, text=True, check=False
-    )
+    usage = subprocess.run([agentmem_bin, "ingest"], capture_output=True, text=True, check=False)
     assert usage.returncode == 2
 
     runtime = subprocess.run(
@@ -347,3 +343,72 @@ def test_cli_entrypoint_process_exit_codes(project):
     )
     assert runtime.returncode == 1
     assert "agentmem: error:" in runtime.stderr
+
+
+# --- Entry points (F-16): exit code and output for every command and global flag ---------------
+
+
+def test_help_lists_commands_and_global_flags(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--help"])
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    for word in ("init", "ingest", "--version", "--verbose", "--config", "--db"):
+        assert word in out
+
+
+@pytest.mark.parametrize("command", ["init", "ingest"])
+def test_subcommand_help_exits_zero(command, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main([command, "--help"])
+    assert exit_info.value.code == 0
+    assert f"usage: agentmem {command}" in capsys.readouterr().out
+
+
+def test_version_prints_the_package_version_only(capsys):
+    from agentmem import __version__
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"agentmem {__version__}\n"
+    assert captured.err == ""
+
+
+def test_unknown_flag_exits_two_and_explains_on_stderr(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--no-such-flag"])
+    assert exit_info.value.code == 2
+    captured = capsys.readouterr()
+    assert "unrecognized arguments: --no-such-flag" in captured.err
+    assert captured.out == ""
+
+
+def test_unknown_flag_after_a_command_exits_two(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["ingest", "--bogus", "x"])
+    assert exit_info.value.code == 2
+    assert "usage: agentmem" in capsys.readouterr().err
+
+
+def test_verbose_init_exits_zero_and_prints_to_stdout(project, capsys):
+    root, package = logging.getLogger(), logging.getLogger("agentmem")
+    handlers, level = root.handlers[:], package.level
+    try:
+        assert main(["-v", "init"]) == 0
+        assert package.level == logging.INFO
+    finally:
+        root.handlers[:] = handlers
+        package.setLevel(level)
+    out = capsys.readouterr().out
+    assert "kept existing config" in out
+    assert "created database" in out
+
+
+def test_ingest_reports_each_path_and_exits_zero(project, capsys):
+    (project / "a.md").write_text("alpha")
+    assert main(["ingest", "a.md"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("a.md: 1 ingested, 0 unchanged, 0 skipped")
+    assert captured.err == ""
