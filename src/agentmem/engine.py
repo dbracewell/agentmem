@@ -14,7 +14,7 @@ from agentmem.config import DEFAULT_CONFIG_FILE, Settings, build_manifest
 from agentmem.embed.base import Embedder
 from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
-from agentmem.extract.predicates import PredicateRegistry
+from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.ingest.loaders import detect_kind
@@ -29,6 +29,7 @@ from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import (
     Claim,
     ClaimLink,
+    ClaimStatus,
     ClaimView,
     Entity,
     GraphStats,
@@ -198,6 +199,10 @@ class MemoryEngine:
         for document in self._store.list_current_documents():
             if document.path == target or document.path.startswith(prefix):
                 add_report(report, self._pipeline.delete_file(document.path))
+        if report.claims_retracted:
+            # A retracted successor must hand its place back to the claim it had closed.
+            # Multi-valued keys have no successors, so they are left for the Gardener sweep.
+            self._resolve_contradictions(single_valued_only=True)
         return report
 
     def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
@@ -254,12 +259,22 @@ class MemoryEngine:
         entity = self._store.get_canonical_entity(entity_id)
         return entity.name if entity else entity_id
 
+    def _link_holds(self, claim: Claim, link: ClaimLink) -> bool:
+        """Whether a ``SUPERSEDED_BY`` link still describes the chain (links are never retired)."""
+        target = self._store.get_claim(link.to_claim_id)
+        return (
+            claim.status is ClaimStatus.SUPERSEDED
+            and target is not None
+            and target.status in (ClaimStatus.ACTIVE, ClaimStatus.SUPERSEDED)
+            and target.valid_from >= claim.valid_from
+        )
+
     def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
         if links is None:
             links = [
                 link
                 for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
-                if link.from_claim_id == claim.claim_id
+                if link.from_claim_id == claim.claim_id and self._link_holds(claim, link)
             ]
         if claim.object_entity_id is not None:
             obj = self._entity_name(claim.object_entity_id)
@@ -295,10 +310,16 @@ class MemoryEngine:
             provenance=provenance,
         )
 
-    def _resolve_contradictions(self) -> None:
+    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> None:
         """Resolve the keys of the claims written since the last resolution."""
         try:
             keys = self._store.list_unconsolidated_keys()
+            if single_valued_only:
+                keys = [
+                    key
+                    for key in keys
+                    if self._predicates.cardinality(key.predicate) is Cardinality.SINGLE
+                ]
             if keys:
                 ContradictionResolver(
                     self._store,
