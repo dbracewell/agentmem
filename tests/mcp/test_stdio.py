@@ -61,8 +61,21 @@ def test_stdio_round_trip_writes_only_protocol_json_to_stdout() -> None:
         ok = search(3, "hello")["result"]
         assert ok["isError"] is False
         assert ok["structuredContent"]["snippets"][0]["text"] == "hello"
-        assert search(4, "")["result"]["isError"] is True
-        assert search(5, "again")["result"]["isError"] is False  # still serving
+        obs = request(
+            4, "tools/call", {"name": "add_observation", "arguments": {"text": "Ada joined"}}
+        )["result"]
+        assert obs["isError"] is False
+        assert obs["structuredContent"]["observation_id"] == "obs_1"
+        tl = request(
+            5, "tools/call", {"name": "inspect_timeline", "arguments": {"subject": "Ada"}}
+        )["result"]
+        assert tl["isError"] is False
+        assert tl["structuredContent"]["subject"] == "Ada"
+        assert search(6, "")["result"]["isError"] is True
+        boom = search(7, "__raise__")["result"]
+        assert boom["isError"] is True
+        assert "secret stdio failure" not in json.dumps(boom)
+        assert search(8, "again")["result"]["isError"] is False  # still serving
     finally:
         proc.stdin.close()
         try:
@@ -76,3 +89,5 @@ def test_stdio_round_trip_writes_only_protocol_json_to_stdout() -> None:
         proc.stderr.close()
     assert rest.strip() == ""  # nothing but the replies read above
     assert "stray diagnostic" in stderr
+    assert "searching for hello" in stderr
+    assert "secret stdio failure" in stderr
