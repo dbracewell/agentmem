@@ -10,13 +10,13 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "duckdb>=1.1",
-    "httpx",
+    "httpx>=0.28",  # network I/O
     "mcp>=1.2,<2",  # 2.x removes mcp.server.fastmcp
     "networkx",
     "numpy",
     "pydantic>=2",
-    "pypdf",
-    "watchdog",
+    "pypdf>=6",  # parses untrusted files; older releases have DoS advisories
+    "watchdog>=4",  # watches user directories
 ]
 
 [project.optional-dependencies]
