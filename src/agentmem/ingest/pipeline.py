@@ -179,18 +179,24 @@ class IngestPipeline:
         self._lock = threading.RLock()
 
     def ingest_file(
-        self, path: str | os.PathLike[str], *, source_id: str | None = None
+        self,
+        path: str | os.PathLike[str],
+        *,
+        source_id: str | None = None,
+        follow_symlinks: bool = True,
     ) -> IngestReport:
         """Ingest one file if its content changed.
 
         ``source_id`` names the source of the document. Without it, the source of the current
         version is kept, or a source whose root contains the file is used or created.
+        With ``follow_symlinks=False`` a symbolic link is skipped and counted in
+        ``files_skipped``.
         """
         key = _key(path)
         report = IngestReport()
         with self._lock:
             try:
-                self._ingest(key, source_id, report)
+                self._ingest(key, source_id, report, follow_symlinks)
             except LoadError as error:
                 report.files_skipped = 1
                 self._fail(report, key, "ingest", error.reason)
@@ -234,8 +240,16 @@ class IngestPipeline:
 
     # --- ingestion -------------------------------------------------------------
 
-    def _ingest(self, key: str, source_id: str | None, report: IngestReport) -> None:
-        loaded = load_file(key, max_bytes=self._settings.max_file_bytes)
+    def _ingest(
+        self,
+        key: str,
+        source_id: str | None,
+        report: IngestReport,
+        follow_symlinks: bool = True,
+    ) -> None:
+        loaded = load_file(
+            key, max_bytes=self._settings.max_file_bytes, follow_symlinks=follow_symlinks
+        )
         content_hash = text_hash(loaded.text)
         current = self._store.get_current_document(key)
         if current is not None and current.content_hash == content_hash:

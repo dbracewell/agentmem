@@ -85,7 +85,7 @@ class SourceWatcher:
 
     def _ingest(self, path: str, report: IngestReport) -> None:
         try:
-            add_report(report, self._engine.ingest_path(path))
+            add_report(report, self._engine.ingest_path(path, follow_symlinks=False))
         except Exception:
             logger.exception("ingest of %r failed", path)
 
@@ -120,10 +120,10 @@ class SourceWatcher:
                 return
             if os.path.isdir(path):
                 for file in self._files(path, source):
-                    self._engine.ingest_path(file)
+                    self._engine.ingest_path(file, follow_symlinks=False)
             elif os.path.lexists(path):
                 if self._wanted_file(path, source):
-                    self._engine.ingest_path(path)
+                    self._engine.ingest_path(path, follow_symlinks=False)
             else:
                 self._engine.delete_path(path)
         except Exception:

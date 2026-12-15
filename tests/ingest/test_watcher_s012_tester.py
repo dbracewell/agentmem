@@ -31,7 +31,9 @@ def test_rapid_events_coalesce_in_the_worker_thread(engine, tmp_path, monkeypatc
     watcher = SourceWatcher(engine, [SourceConfig(path=str(note))], debounce_seconds=0.5)
     calls: list[str] = []
     real = engine.ingest_path
-    monkeypatch.setattr(engine, "ingest_path", lambda p: calls.append(str(p)) or real(p))
+    monkeypatch.setattr(
+        engine, "ingest_path", lambda p, **kw: calls.append(str(p)) or real(p, **kw)
+    )
 
     watcher.start()
     try:

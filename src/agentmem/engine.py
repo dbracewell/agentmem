@@ -117,8 +117,13 @@ class MemoryEngine:
             raise
         return engine
 
-    def ingest_path(self, path: str | os.PathLike[str]) -> IngestReport:
+    def ingest_path(
+        self, path: str | os.PathLike[str], *, follow_symlinks: bool = True
+    ) -> IngestReport:
         """Ingest a file, or every supported file under a directory, if it changed.
+
+        An explicit file path that is a symlink is followed unless ``follow_symlinks`` is False
+        (the watcher passes False). Directory scans never follow symlinks.
 
         A directory scan skips hidden entries, symbolic links, dependency caches and
         ``agentmem.toml`` (it may hold API keys). Failures of single files are in the report's
@@ -131,14 +136,14 @@ class MemoryEngine:
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
-            return self._ingest_target(target)
+            return self._ingest_target(target, follow_symlinks)
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
 
-    def _ingest_target(self, target: str) -> IngestReport:
+    def _ingest_target(self, target: str, follow_symlinks: bool = True) -> IngestReport:
         if not os.path.isdir(target):
-            return self._pipeline.ingest_file(target)
+            return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
         report = IngestReport()
 
@@ -166,7 +171,7 @@ class MemoryEngine:
                     logger.info("skipping symbolic link %r", str(file))
                     report.files_skipped += 1
                     continue
-                add_report(report, self._pipeline.ingest_file(file))
+                add_report(report, self._pipeline.ingest_file(file, follow_symlinks=False))
         return report
 
     def delete_path(self, path: str | os.PathLike[str]) -> IngestReport:
