@@ -15,7 +15,7 @@ Anything else, including numeric forms whose field order is ambiguous such as
 
 import re
 from datetime import UTC, datetime, timedelta, timezone
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from agentmem.models import TimePrecision
 
@@ -109,7 +109,7 @@ def _period(fields: dict[str, str | None]) -> TemporalAnchor:
     else:
         precision = TimePrecision.YEAR
     value = datetime(
-        int(fields["year"]),
+        int(cast(str, fields["year"])),  # every pattern requires a year
         int(month if month is not None else 1),
         int(day if day is not None else 1),
         tzinfo=UTC,

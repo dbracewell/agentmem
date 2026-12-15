@@ -407,7 +407,7 @@ class DuckDBStore:
 
     def list_entity_members(self, entity_id: str) -> list[Entity]:
         return self._entities(
-            f"SELECT * FROM entities WHERE entity_id IN ({temporal.ENTITY_GROUP}) "
+            f"SELECT * FROM entities WHERE entity_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "ORDER BY created_at, entity_id",
             [entity_id],
         )
@@ -452,7 +452,7 @@ class DuckDBStore:
 
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         rows = self._rows(
-            f"SELECT * FROM entity_aliases WHERE entity_id IN ({temporal.ENTITY_GROUP}) "
+            f"SELECT * FROM entity_aliases WHERE entity_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "ORDER BY added_at, norm_alias, entity_id",
             [entity_id],
         )
@@ -499,7 +499,7 @@ class DuckDBStore:
         values["valid_from_precision"] = claim.valid_from_precision.value
         values["status"] = claim.status.value
         cursor.execute(
-            f"INSERT INTO claims ({', '.join(_CLAIM_COLUMNS)}) "
+            f"INSERT INTO claims ({', '.join(_CLAIM_COLUMNS)}) "  # noqa: S608 - model field names
             f"VALUES ({', '.join('?' * len(_CLAIM_COLUMNS))})",
             [values[column] for column in _CLAIM_COLUMNS],
         )
@@ -552,7 +552,7 @@ class DuckDBStore:
         self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
     ) -> list[Claim]:
         return self._claims(
-            f"SELECT * FROM claims WHERE subject_id IN ({temporal.ENTITY_GROUP}) "
+            f"SELECT * FROM claims WHERE subject_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
             "AND (CAST(? AS TEXT) IS NULL OR predicate = ?) AND (? OR tx_to IS NULL) "
             "ORDER BY valid_from, tx_from, tx_to NULLS LAST, version_id",
             [entity_id, predicate, predicate, include_history],
@@ -670,7 +670,7 @@ class DuckDBStore:
 
     def _provenance(self, condition: str, value: str, live_only: bool) -> list[Provenance]:
         rows = self._rows(
-            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "
+            f"SELECT * FROM claim_provenance WHERE {condition} AND (live OR NOT ?) "  # noqa: S608 - callers pass literals
             "ORDER BY added_at, claim_id, chunk_id, start_offset",
             [value, live_only],
         )
@@ -736,7 +736,7 @@ class DuckDBStore:
         if query is None:
             return []
         sql = (
-            "SELECT * FROM (SELECT *, "
+            "SELECT * FROM (SELECT *, "  # noqa: S608 - only the integer embed_dim is interpolated
             f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
             "FROM chunks WHERE embedding IS NOT NULL AND (? OR tx_to IS NULL)) "
             "WHERE NOT isnan(score) ORDER BY score DESC, chunk_id"
@@ -753,7 +753,7 @@ class DuckDBStore:
         if query is None:
             return []
         sql = (
-            "SELECT c.*, best.score FROM ("
+            "SELECT c.*, best.score FROM ("  # noqa: S608 - only the integer embed_dim is interpolated
             "SELECT canonical_id, max(score) AS score FROM (SELECT canonical_id, "
             f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
             "FROM entities WHERE embedding IS NOT NULL) "

@@ -133,8 +133,8 @@ class IngestPipeline:
         current = self._store.get_current_document(key)
         if current is not None and current.content_hash == content_hash:
             report.files_unchanged = 1
-            if pending := self._pending(key):
-                self._run_extraction(current, pending, report)
+            if waiting := self._pending(key):
+                self._run_extraction(current, waiting, report)
                 report.claims_retracted += self._retract_unsupported(f"changed:{current.doc_id}")
             return
 
@@ -213,7 +213,7 @@ class IngestPipeline:
         pending = [
             chunk
             for chunk in written.chunks
-            if (old_id := written.carried.get(chunk.chunk_id)) is None or old_id in waiting
+            if (origin := written.carried.get(chunk.chunk_id)) is None or origin in waiting
         ]
         self._set_pending(key, [chunk.chunk_id for chunk in pending])
         return written.document, pending, len(written.carried)

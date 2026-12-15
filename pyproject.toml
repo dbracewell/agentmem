@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 embed = ["fastembed"]
-dev = ["pytest", "pytest-timeout", "ruff"]
+dev = ["mypy", "pytest", "pytest-cov", "pytest-timeout", "ruff"]
 
 [project.scripts]
 agentmem = "agentmem.cli:main"
@@ -48,4 +48,36 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use assert, start the CLI in subprocesses and name temporary paths.
+"tests/**" = ["S101", "S108", "S603", "S607"]
+"scripts/**" = ["S603", "S607"]
+
+# Lenient globally, strict for modules written after the type check arrived (ADR-0006).
+[tool.mypy]
+files = ["src/agentmem"]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["fastembed.*", "networkx.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "agentmem.engine",
+    "agentmem.mcp_server",
+    "agentmem.gardener.*",
+    "agentmem.query.*",
+    "agentmem.ingest.pipeline",
+    "agentmem.ingest.watcher",
+    "agentmem.extract.resolver",
+    "agentmem.eval.harness",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true

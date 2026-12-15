@@ -16,7 +16,7 @@ from agentmem.config import ResolverSettings
 from agentmem.embed.base import Embedder
 from agentmem.models import Entity, EntityAlias
 from agentmem.names import normalize_name
-from agentmem.store.base import Store
+from agentmem.store.base import Store, StoreError
 
 # Punctuation that only changes how a name is written. Periods between digits are kept ("2.5").
 _SEPARATORS = re.compile(r"[-_‐‑‒–—,'’\"]+")
@@ -144,7 +144,8 @@ class EntityResolver:
         if best_id is None:
             return None
         entity = self._store.get_canonical_entity(best_id)
-        assert entity is not None  # the store has just listed it
+        if entity is None:
+            raise StoreError(f"listed entity is missing: {best_id}")
         return Resolution(entity, Stage.LEXICAL, best_score)
 
     def _vector(self, name: str, kind: str, vector: list[float]) -> Resolution | None:
