@@ -125,6 +125,38 @@ def test_failing_ingest_is_logged_and_does_not_stop_processing(
     assert paths(engine) == {str(good)}
 
 
+def test_worker_thread_survives_a_failing_ingest(engine, tmp_path, monkeypatch, caplog):
+    """AC: a failing ingest of one file is logged and does not stop the worker."""
+    bad = tmp_path / "a.md"
+    bad.write_text("bad")
+    watcher = SourceWatcher(engine, [SourceConfig(path=str(tmp_path))], debounce_seconds=0.0)
+    real = engine.ingest_path
+
+    def boom(path):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine, "ingest_path", boom)
+    watcher.start()
+    try:
+        with caplog.at_level("ERROR"):
+            watcher.notify(bad)
+            deadline = time.monotonic() + 5
+            while "boom" not in caplog.text and time.monotonic() < deadline:
+                time.sleep(0.05)
+        assert "boom" in caplog.text  # logged, and the worker loop kept running
+
+        monkeypatch.setattr(engine, "ingest_path", real)  # the failure was transient
+        good = tmp_path / "b.md"
+        good.write_text("good")
+        watcher.notify(good)
+        deadline = time.monotonic() + 5
+        while str(good) not in paths(engine) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert str(good) in paths(engine)
+    finally:
+        watcher.stop()
+
+
 def test_start_and_stop_join_threads_promptly(engine, tmp_path):
     watcher, _ = make(engine, tmp_path)
     watcher.start()
