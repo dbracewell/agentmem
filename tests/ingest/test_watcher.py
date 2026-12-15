@@ -166,6 +166,22 @@ def test_start_and_stop_join_threads_promptly(engine, tmp_path):
     assert not any(t.name == "agentmem-ingest" for t in threading.enumerate())
 
 
+def test_stop_joins_the_observer_thread(engine, tmp_path):
+    """AC: stop() joins the observer and worker threads promptly."""
+    watcher, _ = make(engine, tmp_path)
+    watcher.start()
+    observer = watcher._observer
+    assert observer is not None and observer.is_alive()
+
+    started = time.monotonic()
+    watcher.stop()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3
+    assert not observer.is_alive()
+    assert observer.name not in {thread.name for thread in threading.enumerate()}
+
+
 def test_os_event_smoke(engine, tmp_path):
     watcher = SourceWatcher(engine, [SourceConfig(path=str(tmp_path))], debounce_seconds=0.05)
     watcher.start()
