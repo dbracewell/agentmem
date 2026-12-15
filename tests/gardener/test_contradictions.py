@@ -688,3 +688,93 @@ def test_reordered_unknown_winner_becomes_active_after_earlier_tx_claim_arrives(
     fixed_clock.advance(timedelta(hours=1))
     assert resolver.resolve([key]) == ResolveReport()
     assert snapshot(store, ids) == after
+
+
+@pytest.mark.parametrize(
+    "stated_end", [None, datetime(2020, 6, 1, tzinfo=UTC)], ids=["open", "closed"]
+)
+def test_retracting_superseding_claim_reopens_prior_claim_to_stated_end(
+    store, add_claim, run, fixed_clock, stated_end
+):
+    first = add_claim("acme", Y2019, valid_to=stated_end)
+    later = add_claim("globex", Y2021)
+    run()
+    assert store.get_claim(first).status is ClaimStatus.SUPERSEDED
+
+    fixed_clock.advance(timedelta(hours=1))
+    store.revise_claim(store.get_claim(later).version_id, {"status": ClaimStatus.RETRACTED})
+    run()
+
+    reopened = store.get_claim(first)
+    assert reopened.status is ClaimStatus.ACTIVE
+    assert reopened.valid_to == stated_end
+    assert reopened.cause is None
+
+    after = snapshot(store, [first, later])
+    assert run() == ResolveReport()
+    assert snapshot(store, [first, later]) == after
+
+
+def test_rederived_claim_updates_valid_to_when_successor_moves_later(store, fixed_clock, ada):
+    """Re-deriving a superseded claim lets its valid_to expand if its old successor moves later."""
+
+    def insert_at(obj, valid_from, precision, tx_from):
+        claim = Claim(
+            subject_id=ada.entity_id,
+            predicate="works_at",
+            object_literal=obj,
+            object_norm=obj,
+            valid_from=valid_from,
+            valid_from_precision=precision,
+            tx_from=tx_from,
+            confidence=0.6,
+        )
+        doc = Document(
+            source_id="src", path=claim.claim_id, content_hash=obj, mtime=tx_from, tx_from=tx_from
+        )
+        chunk = Chunk(ord=0, text=obj, text_hash=obj, start_offset=0, end_offset=len(obj))
+        stored_chunk = store.put_document(doc, [chunk]).chunks[0]
+        store.insert_claim(
+            claim,
+            [
+                Provenance(
+                    claim_id=claim.claim_id,
+                    chunk_id=stored_chunk.chunk_id,
+                    doc_id=stored_chunk.doc_id,
+                    extractor_model="fake",
+                    added_at=tx_from,
+                )
+            ],
+        )
+        return claim.claim_id
+
+    base = fixed_clock.now()
+    t1, t2, t3 = (base + timedelta(hours=h) for h in (1, 2, 3))
+    y2025 = datetime(2025, 1, 1, tzinfo=UTC)
+    key = ClaimKey(ada.entity_id, "works_at")
+    resolver = ContradictionResolver(store, PredicateRegistry.load())
+
+    # Initially ``acme`` (2019) is closed at 2021 by ``globex`` (unknown, mtime 2021).
+    acme = insert_at("acme", Y2019, TimePrecision.DAY, t2)
+    globex = insert_at("globex", Y2021, TimePrecision.UNKNOWN, t3)
+    fixed_clock.set(base + timedelta(hours=4))
+    resolver.resolve([key])
+    assert store.get_claim(acme).valid_to == Y2021
+
+    # An earlier-tx unknown-date claim with mtime 2025 moves both unknown claims to 2025,
+    # so ``acme`` should now close at 2025 (its new successor ``initech``), not stay pinned at 2021.
+    initech = insert_at("initech", y2025, TimePrecision.UNKNOWN, t1)
+    ids = [acme, globex, initech]
+    fixed_clock.advance(timedelta(hours=1))
+    resolver.resolve([key])
+
+    closed_acme = store.get_claim(acme)
+    assert closed_acme.status is ClaimStatus.SUPERSEDED
+    assert closed_acme.valid_to == y2025
+    assert closed_acme.cause == f"contradiction:{initech}"
+    assert [c.claim_id for c in store.find_active(key)] == [globex]
+
+    after = snapshot(store, ids)
+    fixed_clock.advance(timedelta(hours=1))
+    assert resolver.resolve([key]) == ResolveReport()
+    assert snapshot(store, ids) == after
