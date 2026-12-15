@@ -142,3 +142,188 @@ def test_failed_download_keeps_the_old_file(status, max_bytes, tmp_path):
 
     assert target.read_text() == "old"
     assert list(target.parent.iterdir()) == [target]
+
+
+def test_longmemeval_all_query_types_abstention_and_blank_turns(tmp_path):
+    records = [
+        {
+            "question_id": f"q-{kind}",
+            "question_type": kind,
+            "question": f"Question for {kind}?",
+            "answer": "yes",
+            "question_date": "2023/06/01 (Thu) 09:00",
+            "haystack_session_ids": ["s1"],
+            "haystack_dates": ["2023/05/01 (Mon) 10:00"],
+            "haystack_sessions": [
+                [
+                    {"role": "user", "content": "   "},
+                    {"role": "user", "content": "Actual turn."},
+                ]
+            ],
+        }
+        for kind in (
+            "single-session-user",
+            "single-session-assistant",
+            "single-session-preference",
+        )
+    ]
+    records.append(
+        {
+            "question_id": "ku2_abs",
+            "question_type": "knowledge-update",
+            "question": "What car does the user drive?",
+            "answer": "Not mentioned.",
+            "question_date": "2023/06/01 (Thu) 09:00",
+            "haystack_session_ids": ["s1"],
+            "haystack_dates": ["2023/05/01 (Mon) 10:00"],
+            "haystack_sessions": [[{"role": "user", "content": "I ride a bike."}]],
+        }
+    )
+    path = tmp_path / "lme.json"
+    path.write_text(json.dumps(records), encoding="utf-8")
+
+    items = list(longmemeval.load(str(path)))
+
+    assert len(items) == 4
+    assert all(item.query_type == QueryType.FACTUAL for item in items)
+    assert all(not item.tests_update for item in items)
+    assert items[0].inputs[0].text == "user: Actual turn."
+
+
+def test_longmemeval_mismatched_haystack_lengths_is_dataset_error(tmp_path):
+    bad = [
+        {
+            "question_id": "bad1",
+            "question_type": "single-session-user",
+            "question": "Q?",
+            "answer": "A",
+            "question_date": "2023/06/01 (Thu) 09:00",
+            "haystack_session_ids": ["s1", "s2"],
+            "haystack_dates": ["2023/05/01 (Mon) 10:00"],
+            "haystack_sessions": [[{"role": "user", "content": "Hi"}]],
+        }
+    ]
+    path = tmp_path / "mismatch.json"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+
+    with pytest.raises(DatasetError, match="record 0 is malformed"):
+        list(longmemeval.load(path))
+
+
+def test_locomo_multiple_conversations_empty_session_and_limit(tmp_path):
+    records = [
+        {
+            "sample_id": "c1",
+            "conversation": {
+                "session_1_date_time": "9:00 am on 1 May, 2023",
+                "session_1": [],
+                "session_2_date_time": "10:00 am on 2 May, 2023",
+                "session_2": [{"speaker": "A", "text": "Hello from c1."}],
+            },
+            "qa": [
+                {"question": "Q1?", "answer": "A1", "category": 4},
+                {"question": "Q2?", "answer": "A2", "category": 2},
+            ],
+        },
+        {
+            "sample_id": "c2",
+            "conversation": {
+                "session_1_date_time": "11:00 am on 3 May, 2023",
+                "session_1": [{"speaker": "B", "text": "Hello from c2."}],
+            },
+            "qa": [
+                {"question": "Q3?", "answer": "A3", "category": 1},
+            ],
+        },
+    ]
+    path = tmp_path / "locomo_multi.json"
+    path.write_text(json.dumps(records), encoding="utf-8")
+
+    items = list(locomo.load(str(path), limit=3))
+
+    assert [item.item_id for item in items] == ["c1-q0", "c1-q1", "c2-q0"]
+    assert items[0].inputs == items[1].inputs
+    assert [i.source for i in items[0].inputs] == ["c1/session_2"]
+    assert [i.source for i in items[2].inputs] == ["c2/session_1"]
+    assert items[2].inputs[0].text == "B: Hello from c2."
+
+
+def test_locomo_unknown_category_is_dataset_error(tmp_path):
+    bad = [
+        {
+            "sample_id": "c1",
+            "conversation": {
+                "session_1_date_time": "9:00 am on 1 May, 2023",
+                "session_1": [{"speaker": "A", "text": "Hi"}],
+            },
+            "qa": [{"question": "Q?", "answer": "A", "category": 99}],
+        }
+    ]
+    path = tmp_path / "bad_cat.json"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+
+    with pytest.raises(DatasetError, match="conversation 0 is malformed"):
+        list(locomo.load(path))
+
+
+@pytest.mark.parametrize("loader", LOADERS)
+def test_default_path_missing_reports_download_instructions(loader, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    name = loader.__name__.rsplit(".", 1)[1]
+
+    with pytest.raises(DatasetError) as exc:
+        loader.load()
+
+    message = str(exc.value)
+    assert str(loader.DEFAULT_PATH) in message
+    assert f"{name}.download()" in message
+    if loader is locomo:
+        assert "CC BY-NC 4.0" in message
+
+
+@pytest.mark.parametrize("variant", ["oracle", "s", "m"])
+def test_longmemeval_all_variants_download_over_https_under_eval_data(variant, tmp_path):
+    seen: list[str] = []
+    body = json.dumps([]).encode()
+
+    path = longmemeval.download(variant, base_dir=tmp_path, transport=_serving(body, seen))
+
+    assert len(seen) == 1
+    assert seen[0].startswith("https://")
+    assert path.is_relative_to(tmp_path / "eval" / "data" / "longmemeval")
+    assert path.exists()
+
+
+def test_non_https_url_is_refused_before_request(tmp_path):
+    seen: list[str] = []
+
+    with pytest.raises(DatasetError, match="HTTPS"):
+        _common.download_file(
+            "http://example.invalid/data.json",
+            Path("data.json"),
+            base_dir=tmp_path,
+            max_bytes=100,
+            transport=_serving(b"[]", seen),
+        )
+
+    assert seen == []
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+def test_https_to_https_redirect_succeeds(tmp_path):
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return httpx.Response(
+                302, headers={"location": "https://cdn.example.invalid/file.json"}
+            )
+        return httpx.Response(200, content=b"[]")
+
+    path = longmemeval.download(base_dir=tmp_path, transport=httpx.MockTransport(handle))
+
+    assert len(seen) == 2
+    assert all(url.startswith("https://") for url in seen)
+    assert path == tmp_path / longmemeval.DEFAULT_PATH
+    assert path.read_text(encoding="utf-8") == "[]"
