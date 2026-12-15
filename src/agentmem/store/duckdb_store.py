@@ -33,6 +33,7 @@ from agentmem.models import (
     Source,
 )
 from agentmem.names import normalize_name
+from agentmem.store import temporal
 from agentmem.store.base import (
     ChunkHit,
     ClaimKey,
@@ -40,6 +41,7 @@ from agentmem.store.base import (
     EmbeddingMismatchError,
     EntityHit,
     StoreError,
+    TimelineEntry,
 )
 from agentmem.store.migrate import Migration, has_table, migrate
 
@@ -47,11 +49,6 @@ MEMORY = ":memory:"
 _READ_ONLY_META = frozenset({"schema_version", "embed_model_id", "embed_dim"})
 _VERSION_FIELDS = frozenset({"version_id", "claim_id", "tx_from", "tx_to"})
 _CLAIM_COLUMNS = tuple(Claim.model_fields)
-# The ids of all entities that share a canonical_id with the entity given as parameter.
-_GROUP = (
-    "SELECT entity_id FROM entities WHERE canonical_id = "
-    "(SELECT canonical_id FROM entities WHERE entity_id = ?)"
-)
 
 
 class DuckDBStore:
@@ -408,7 +405,7 @@ class DuckDBStore:
 
     def list_entity_members(self, entity_id: str) -> list[Entity]:
         return self._entities(
-            f"SELECT * FROM entities WHERE entity_id IN ({_GROUP}) "
+            f"SELECT * FROM entities WHERE entity_id IN ({temporal.ENTITY_GROUP}) "
             "ORDER BY created_at, entity_id",
             [entity_id],
         )
@@ -441,7 +438,7 @@ class DuckDBStore:
 
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         rows = self._rows(
-            f"SELECT * FROM entity_aliases WHERE entity_id IN ({_GROUP}) "
+            f"SELECT * FROM entity_aliases WHERE entity_id IN ({temporal.ENTITY_GROUP}) "
             "ORDER BY added_at, norm_alias, entity_id",
             [entity_id],
         )
@@ -541,19 +538,14 @@ class DuckDBStore:
         self, entity_id: str, *, predicate: str | None = None, include_history: bool = False
     ) -> list[Claim]:
         return self._claims(
-            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) "
+            f"SELECT * FROM claims WHERE subject_id IN ({temporal.ENTITY_GROUP}) "
             "AND (CAST(? AS TEXT) IS NULL OR predicate = ?) AND (? OR tx_to IS NULL) "
             "ORDER BY valid_from, tx_from, tx_to NULLS LAST, version_id",
             [entity_id, predicate, predicate, include_history],
         )
 
     def find_active(self, key: ClaimKey) -> list[Claim]:
-        return self._claims(
-            f"SELECT * FROM claims WHERE subject_id IN ({_GROUP}) AND predicate = ? "
-            "AND tx_to IS NULL AND valid_to IS NULL AND status = ? "
-            "ORDER BY valid_from, tx_from, version_id",
-            [key.subject_id, key.predicate, ClaimStatus.ACTIVE.value],
-        )
+        return self.query_current(key.subject_id, predicate=key.predicate)
 
     def list_unconsolidated_keys(self, *, limit: int | None = None) -> list[ClaimKey]:
         sql = (
@@ -577,6 +569,45 @@ class DuckDBStore:
 
     def _claims(self, sql: str, parameters: Sequence[Any]) -> list[Claim]:
         return [Claim.model_validate(row) for row in self._rows(sql, parameters)]
+
+    # --- bitemporal queries --------------------------------------------------
+
+    def query_current(
+        self, entity_id: str, *, predicate: str | None = None, known_at: datetime | None = None
+    ) -> list[Claim]:
+        return self._claims(*temporal.current(entity_id, predicate=predicate, known_at=known_at))
+
+    def query_as_of(
+        self,
+        entity_id: str,
+        valid_at: datetime,
+        *,
+        predicate: str | None = None,
+        known_at: datetime | None = None,
+    ) -> list[Claim]:
+        return self._claims(
+            *temporal.as_of(entity_id, valid_at, predicate=predicate, known_at=known_at)
+        )
+
+    def query_timeline(
+        self, entity_id: str, *, predicate: str | None = None
+    ) -> list[TimelineEntry]:
+        claims: dict[str, Claim] = {}
+        links: dict[str, list[ClaimLink]] = {}
+        for row in self._rows(*temporal.timeline(entity_id, predicate=predicate)):
+            target, linked_at = row.pop("link_to"), row.pop("link_tx_from")
+            claim = claims.setdefault(row["version_id"], Claim.model_validate(row))
+            found = links.setdefault(claim.version_id, [])
+            if target is not None:
+                found.append(
+                    ClaimLink(
+                        from_claim_id=claim.claim_id,
+                        to_claim_id=target,
+                        kind=LinkKind.SUPERSEDED_BY,
+                        tx_from=linked_at,
+                    )
+                )
+        return [TimelineEntry(claim, tuple(links[version])) for version, claim in claims.items()]
 
     # --- provenance and links ------------------------------------------------
 
