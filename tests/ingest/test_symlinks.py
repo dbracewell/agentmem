@@ -1,0 +1,85 @@
+import os
+
+import pytest
+
+from agentmem.ingest.loaders import LoadError, load_file
+
+pytestmark = pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+
+
+def test_directory_ingest_skips_symlinks_inside_and_outside(engine, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside secret")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "real.md").write_text("real note")
+    (root / "inner.md").symlink_to(root / "real.md")
+    (root / "outer.md").symlink_to(outside)
+
+    report = engine.ingest_path(root)
+
+    assert report.files_ingested == 1
+    assert report.files_skipped == 2
+    assert engine.document_paths() == [str(root / "real.md")]
+
+
+def test_symlink_swapped_in_after_the_check_is_refused(tmp_path, monkeypatch):
+    target = tmp_path / "target.md"
+    target.write_text("secret")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    # The pre-check sees a regular file; only the open can still refuse the link.
+    monkeypatch.setattr(os.path, "islink", lambda p: False)
+    if not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("platform has no O_NOFOLLOW")
+    with pytest.raises(LoadError, match="symbolic link"):
+        load_file(link, follow_symlinks=False)
+
+
+def test_pipeline_reports_a_refused_symlink_as_skipped(engine, tmp_path):
+    target = tmp_path / "target.md"
+    target.write_text("secret")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    report = engine._pipeline.ingest_file(link, follow_symlinks=False)
+    assert report.files_skipped == 1
+    assert report.files_ingested == 0
+
+
+def test_explicit_symlink_path_still_loads_by_default(engine, tmp_path):
+    target = tmp_path / "target.md"
+    target.write_text("hello there")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    assert load_file(link).text == "hello there"
+    assert engine.ingest_path(link).files_ingested == 1
+
+
+def test_watcher_style_call_refuses_symlink(engine, tmp_path):
+    target = tmp_path / "target.md"
+    target.write_text("hello there")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    report = engine.ingest_path(link, follow_symlinks=False)
+    assert report.files_skipped == 1
+    assert engine.document_paths() == []
+
+
+def test_without_o_nofollow_falls_back_to_the_pre_check(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    target = tmp_path / "target.md"
+    target.write_text("secret")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    with pytest.raises(LoadError, match="symbolic link"):
+        load_file(link, follow_symlinks=False)
+    # Regular files still load, and following is still allowed.
+    assert load_file(target, follow_symlinks=False).text == "secret"
+    assert load_file(link).text == "secret"
+
+
+def test_size_limit_still_applies_when_not_following(tmp_path):
+    big = tmp_path / "big.md"
+    big.write_text("x" * 100)
+    with pytest.raises(LoadError, match="larger than the limit"):
+        load_file(big, max_bytes=10, follow_symlinks=False)
