@@ -1,3 +1,4 @@
+import random
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -407,6 +408,26 @@ def test_second_run_is_idempotent_when_unknown_claim_adopts_known_date(store, ad
     assert run() == ResolveReport()
     assert snapshot(store, [first, second]) == after
     assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) == 1
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_second_run_changes_nothing_for_mixed_histories(store, add_claim, run, ada, seed):
+    rng = random.Random(seed)
+    dates = [None, Y2019, Y2021, Y2023, datetime(2035, 1, 1, tzinfo=UTC)]
+    ids = []
+    for _ in range(8):
+        date = rng.choice(dates)
+        precision = TimePrecision.UNKNOWN if date is None or rng.random() < 0.4 else None
+        extra = {"valid_from_precision": precision} if precision else {}
+        ids.append(add_claim(rng.choice(["acme", "globex", "initech"]), date, **extra))
+        if rng.random() < 0.5:
+            run()
+    run()
+    after = snapshot(store, ids)
+
+    assert run() == ResolveReport()
+    assert snapshot(store, ids) == after
+    assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) <= 1
 
 
 def test_older_known_date_does_not_supersede_newer_known_date_across_unknowns(

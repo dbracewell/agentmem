@@ -177,7 +177,8 @@ def test_timeline_is_ordered_by_valid_from_with_links(store, add_entity, add_cla
 def test_timeline_has_one_entry_per_claim_and_every_status(store, add_entity, add_claim):
     ada = add_entity("ada")
     old = add_claim(ada, "old", Y2020, status=ClaimStatus.RETRACTED)
-    targets = [add_claim(ada, name, Y2022) for name in ("a", "b")]
+    # Distinct dates: claims made within one millisecond have ids in random order.
+    targets = [add_claim(ada, "a", Y2022), add_claim(ada, "b", Y2024)]
     for target in targets:
         store.add_claim_link(
             ClaimLink(

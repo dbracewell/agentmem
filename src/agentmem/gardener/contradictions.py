@@ -16,6 +16,7 @@ claims of a key and writes only what differs. Running it again therefore changes
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from agentmem.config import GardenerSettings
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
@@ -92,7 +93,7 @@ class ContradictionResolver:
 
         folded: list[tuple[_Node, str]] = []  # (archived node, claim_id that absorbed it)
         chains = [nodes] if single else _group_by_object(nodes)
-        chains = [_fold(_in_valid_order(chain), folded) for chain in chains]
+        chains = [_order_and_fold(chain, folded) for chain in chains]
         links: list[tuple[str, str, LinkKind]] = []
         flagged: set[str] = set()
         if single:
@@ -231,20 +232,29 @@ def _group_by_object(nodes: list[_Node]) -> list[list[_Node]]:
 
 
 def _in_valid_order(nodes: list[_Node]) -> list[_Node]:
-    """Order by ``valid_from``; between tied claims the one seen later comes later.
+    """Order by ``valid_from``; between equal dates the one stated later comes later.
 
-    ``nodes`` come in the order their dates were stated. Inserting them one by one, rather than
-    sorting, is what lets two claims of unknown date keep that order whatever their timestamps.
+    The timestamp of an unknown date says little, so such a claim never sorts before one of
+    unknown date stated earlier: it is placed as if it were at least as late. Comparing the
+    claims pair by pair instead would not give a consistent order once known dates are mixed in.
     """
-    ordered: list[_Node] = []
-    for node in nodes:
-        index = len(ordered)
-        while index and not _tied(node.claim, ordered[index - 1].claim):
-            if node.claim.valid_from >= ordered[index - 1].claim.valid_from:
-                break
-            index -= 1
-        ordered.insert(index, node)
-    return ordered
+    placed: list[tuple[datetime, _Node]] = []
+    latest_unknown: datetime | None = None
+    for node in sorted(nodes, key=lambda n: n.dated_at):
+        at = node.claim.valid_from
+        if _unknown(node.claim):
+            at = latest_unknown = max(at, latest_unknown or at)
+        placed.append((at, node))
+    return [node for _, node in sorted(placed, key=lambda item: item[0])]
+
+
+def _order_and_fold(nodes: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
+    """Fold until nothing more merges, so the order rests on the claims a later run will see."""
+    while True:
+        chain = _fold(_in_valid_order(nodes), folded)
+        if len(chain) == len(nodes):
+            return chain
+        nodes = chain
 
 
 def _fold(ordered: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
