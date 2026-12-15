@@ -139,6 +139,7 @@ def test_undo_restores_entities_aliases_and_claims(store, fixed_clock, add_entit
         store.list_claims(a.entity_id),
         store.list_claims(b.entity_id),
     )
+
     def strip(claims):
         # Resolution only marks a claim consolidated (a new version row of the same claim).
         return [(c.claim_id, c.object_norm, c.status, c.valid_to) for c in claims]
@@ -150,9 +151,7 @@ def test_undo_restores_entities_aliases_and_claims(store, fixed_clock, add_entit
         undo(store, record.merge_id)
 
 
-def test_undo_of_inner_chain_merge_keeps_members_with_their_parent(
-    store, fixed_clock, add_entity
-):
+def test_undo_of_inner_chain_merge_keeps_members_with_their_parent(store, fixed_clock, add_entity):
     a, b, c = add_entity("a"), add_entity("b"), add_entity("c")
     first = merge_(store, fixed_clock, b, [a])
     second = merge_(store, fixed_clock, c, [b])
@@ -210,9 +209,7 @@ def test_remove_merge_alias_keeps_extracted_aliases(store, fixed_clock, add_enti
     assert len(store.list_aliases(a.entity_id)) == 1
 
 
-def test_undo_reopens_claims_the_merge_had_superseded(
-    store, fixed_clock, add_entity, add_claim
-):
+def test_undo_reopens_claims_the_merge_had_superseded(store, fixed_clock, add_entity, add_claim):
     """AC3 in the AC5 scenario: undo restores the claim results the merge changed."""
     a, b = add_entity("a"), add_entity("b")
     old = add_claim(a, "acme", valid_from=datetime(2019, 1, 1, tzinfo=UTC))
@@ -271,6 +268,7 @@ def test_undo_restores_every_loser_of_a_multi_loser_merge(
         store.list_claims(b.entity_id),
         store.list_claims(c.entity_id),
     )
+
     def strip(claims):
         return [(c.claim_id, c.object_norm, c.status, c.valid_to) for c in claims]
 

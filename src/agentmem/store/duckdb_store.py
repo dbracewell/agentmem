@@ -476,8 +476,7 @@ class DuckDBStore:
             ):
                 return False
             cursor.execute(
-                "DELETE FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? "
-                "AND source = ?",
+                "DELETE FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? AND source = ?",
                 [entity_id, norm, AliasSource.MERGE.value],
             )
             return True

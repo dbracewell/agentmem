@@ -76,9 +76,7 @@ def merge(
     return record
 
 
-def undo(
-    store: Store, merge_id: str, *, registry: PredicateRegistry | None = None
-) -> MergeRecord:
+def undo(store: Store, merge_id: str, *, registry: PredicateRegistry | None = None) -> MergeRecord:
     """Restore the losers of a merge as their own canonical entities and mark it undone.
 
     Entities that were merged into a loser stay with it. Aliases the merge copied are removed.
