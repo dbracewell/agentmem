@@ -12,6 +12,7 @@ does not change over time, so every input has the same time and no question test
 ``download`` fetches the files into ``eval/data/`` (gitignored); they are never committed.
 """
 
+import hashlib
 import json
 import os
 import tempfile
@@ -33,6 +34,10 @@ DATA_DIR = Path("eval") / "data"
 CORPUS_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 """A stand-in time: the dataset has none."""
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+SHA256: dict[str, str] = {}
+"""Pinned SHA-256 per file name (e.g. ``Corpus/medical.json``); empty until verified."""
+_MAX_REDIRECTS = 5
+_NETWORK_HINT = "check the network connection and try again, or download the file by hand"
 
 _QUERY_TYPES = {
     "Fact Retrieval": QueryType.FACTUAL,
@@ -166,30 +171,54 @@ def download(
     client = client or httpx.Client(timeout=60)
     try:
         for name in names:
-            _fetch(client, f"{BASE_URL}/{name}", target / name)
+            _fetch(client, f"{BASE_URL}/{name}", target / name, SHA256.get(name))
     finally:
         if own_client:
             client.close()
     return target
 
 
-def _fetch(client: httpx.Client, url: str, destination: Path) -> None:
+def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.Response]:
+    """Stream ``url``, following redirects by hand so that none can leave HTTPS."""
+    for _ in range(_MAX_REDIRECTS + 1):
+        if httpx.URL(url).scheme != "https":
+            raise DatasetError(
+                destination, "refusing to download over a connection that is not HTTPS"
+            )
+        with client.stream("GET", url, follow_redirects=False) as response:
+            if not response.is_redirect:
+                yield response
+                return
+            location = response.headers.get("location")
+            if not location:
+                raise DatasetError(destination, "download failed: redirect without a location")
+            url = str(response.url.join(location))
+    raise DatasetError(destination, "download failed: too many redirects")
+
+
+def _fetch(client: httpx.Client, url: str, destination: Path, sha256: str | None = None) -> None:
     handle, temporary_name = tempfile.mkstemp(dir=destination.parent, suffix=".part")
     temporary = Path(temporary_name)
     try:
-        with (
-            os.fdopen(handle, "wb") as file,
-            client.stream("GET", url, follow_redirects=True) as response,
-        ):
-            response.raise_for_status()
-            size = 0
-            for block in response.iter_bytes():
-                size += len(block)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise DatasetError(destination, f"larger than {MAX_DOWNLOAD_BYTES} bytes")
-                file.write(block)
+        with os.fdopen(handle, "wb") as file:
+            digest = hashlib.sha256()
+            for response in _open(client, url, destination):
+                if response.status_code != 200:
+                    raise DatasetError(
+                        destination,
+                        f"download failed: HTTP status {response.status_code}; {_NETWORK_HINT}",
+                    )
+                size = 0
+                for block in response.iter_bytes():
+                    size += len(block)
+                    if size > MAX_DOWNLOAD_BYTES:
+                        raise DatasetError(destination, f"larger than {MAX_DOWNLOAD_BYTES} bytes")
+                    digest.update(block)
+                    file.write(block)
+        if sha256 is not None and digest.hexdigest() != sha256.lower():
+            raise DatasetError(destination, "does not match its pinned SHA-256; it was discarded")
         temporary.replace(destination)
     except httpx.HTTPError as error:
-        raise DatasetError(destination, f"download failed: {error}") from error
+        raise DatasetError(destination, f"download failed: {error}; {_NETWORK_HINT}") from error
     finally:
         temporary.unlink(missing_ok=True)

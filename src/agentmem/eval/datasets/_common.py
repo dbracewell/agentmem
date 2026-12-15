@@ -4,27 +4,32 @@ Downloads go over HTTPS only, into ``eval/data/`` (gitignored): benchmarks are n
 (architecture §8).
 """
 
+import hashlib
 import json
 import os
-import re
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 
+from agentmem.eval.datasets.errors import clean
+
 DATA_DIR = Path("eval") / "data"
 _MAX_DETAIL = 200
+_NETWORK_HINT = "check the network connection and try again, or download the file by hand"
 
 
 class DatasetError(Exception):
     """A benchmark file is missing or unreadable, or could not be downloaded."""
 
+    def __init__(self, message: object) -> None:
+        super().__init__(clean(message, 600))
+
 
 def describe(error: Exception) -> str:
     """A short, single-line account of ``error``, safe to put in a message or a log."""
-    text = f"{type(error).__name__}: {error}"
-    return re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text)[:_MAX_DETAIL]
+    return clean(f"{type(error).__name__}: {error}", _MAX_DETAIL)
 
 
 def read_records(path: Path, how_to_download: str) -> list:
@@ -64,9 +69,18 @@ def download_file(
     base_dir: Path,
     max_bytes: int,
     transport: httpx.BaseTransport | None = None,
+    sha256: str | None = None,
 ) -> Path:
-    """Fetch ``url`` to ``base_dir/eval/data/relative``, replacing it only once complete."""
+    """Fetch ``url`` to ``base_dir/eval/data/relative``, replacing it only once complete.
+
+    ``relative`` must stay below ``eval/data`` (``ValueError`` otherwise). With ``sha256`` set,
+    the download must match that digest before it replaces anything.
+    """
+    root = (base_dir / DATA_DIR).resolve()
     target = base_dir / DATA_DIR / relative
+    resolved = target.resolve()
+    if relative.is_absolute() or resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(f"{clean(relative)!r} is not a path below {DATA_DIR}")
     partial: Path | None = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +93,11 @@ def download_file(
             ) as client,
             client.stream("GET", url) as response,
         ):
-            response.raise_for_status()
+            if response.status_code != 200:
+                raise DatasetError(
+                    f"cannot download {url}: HTTP status {response.status_code}; {_NETWORK_HINT}"
+                )
+            digest = hashlib.sha256()
             with tempfile.NamedTemporaryFile(
                 dir=target.parent, suffix=".part", delete=False
             ) as file:
@@ -89,10 +107,13 @@ def download_file(
                     size += len(block)
                     if size > max_bytes:
                         raise DatasetError(f"{url} is larger than {max_bytes} bytes")
+                    digest.update(block)
                     file.write(block)
+        if sha256 is not None and digest.hexdigest() != sha256.lower():
+            raise DatasetError(f"{url} does not match its pinned SHA-256; it was discarded")
         os.replace(partial, target)
     except (OSError, httpx.HTTPError) as error:
-        raise DatasetError(f"cannot download {url}: {describe(error)}") from error
+        raise DatasetError(f"cannot download {url}: {describe(error)}; {_NETWORK_HINT}") from error
     finally:
         if partial is not None:
             partial.unlink(missing_ok=True)
