@@ -28,7 +28,10 @@ _BACKOFF_SECONDS = 0.1
 
 def _is_loopback_ip(host: str) -> bool:
     try:
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
+        address = ipaddress.ip_address(host.strip("[]"))
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        return address.is_loopback
     except ValueError:
         return False
 
@@ -53,21 +56,24 @@ class OpenAICompatibleClient:
         self._model = settings.model
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
-        if key and url.scheme != "https" and url.host.lower() not in _LOOPBACK_HOSTS:
-            if not _is_loopback_ip(url.host):
-                raise LLMError(
-                    "refusing to send an API key over plain http to a non-loopback host; "
-                    "use an https base_url"
-                )
+        loopback = url.host.lower() in _LOOPBACK_HOSTS or _is_loopback_ip(url.host)
+        if key and url.scheme != "https" and not loopback:
+            raise LLMError(
+                "refusing to send an API key over plain http to a non-loopback host; "
+                "use an https base_url"
+            )
+        headers = {"Accept-Encoding": "identity"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         self._http = httpx.Client(
-            headers={"Authorization": f"Bearer {key}"} if key else {},
+            headers=headers,
             timeout=httpx.Timeout(
                 settings.timeout_seconds, connect=min(settings.timeout_seconds, _CONNECT_TIMEOUT)
             ),
             follow_redirects=False,
             transport=transport,
             # A local model server must not be reached through HTTP_PROXY.
-            trust_env=url.host not in _LOOPBACK_HOSTS,
+            trust_env=not loopback,
         )
 
     @property
@@ -136,8 +142,9 @@ class OpenAICompatibleClient:
             if not response.is_success:
                 return response.status_code, b""
             declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > _MAX_RESPONSE_BYTES:
-                raise _ResponseTooLarge
+            if declared.isascii() and declared.isdigit():
+                if len(declared) > 15 or int(declared) > _MAX_RESPONSE_BYTES:
+                    raise _ResponseTooLarge
             chunks: list[bytes] = []
             size = 0
             # The cap applies to decoded bytes, so a compressed reply cannot expand past it.

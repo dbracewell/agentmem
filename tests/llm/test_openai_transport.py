@@ -294,6 +294,46 @@ def test_http_error_with_key_in_message_does_not_leak_key(caplog):
     assert KEY not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("url", "trusted"),
+    [
+        ("http://127.0.0.2:9000/v1", False),
+        ("http://[::ffff:127.0.0.1]:9000/v1", False),
+        ("http://localhost:9000/v1", False),
+        ("http://example.com/v1", True),
+    ],
+)
+def test_proxy_env_is_trusted_only_for_non_loopback_hosts(url, trusted):
+    llm = make(lambda r: httpx.Response(200, json=OK), base_url=url)
+    assert llm._http._trust_env is trusted
+
+
+def test_key_over_http_to_ipv4_mapped_loopback_is_allowed():
+    llm = make(
+        lambda r: httpx.Response(200, json=OK),
+        base_url="http://[::ffff:127.0.0.1]:1/v1",
+        api_key=KEY,
+    )
+    assert llm.complete("hi") == "hello"
+
+
+def test_compressed_replies_are_not_requested():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=OK)
+
+    make(handler).complete("hi")
+    assert seen[0].headers["accept-encoding"] == "identity"
+
+
+def test_huge_content_length_digit_string_raises_llm_error():
+    llm = make(lambda r: httpx.Response(200, json=OK, headers={"content-length": "9" * 5000}))
+    with pytest.raises(LLMError, match="size limit"):
+        llm.complete("hi")
+
+
 def test_key_is_absent_from_client_repr_and_error_reprs(caplog):
     caplog.set_level(logging.DEBUG)
     llm = make(lambda r: httpx.Response(401, text=f"bad key {KEY}"), api_key=KEY)
