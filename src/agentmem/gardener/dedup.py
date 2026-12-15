@@ -6,10 +6,13 @@ the winner now has. Claims are never rewritten or deleted. Entities of different
 merge.
 """
 
+import threading
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from agentmem.clock import Clock, SystemClock
 from agentmem.extract.predicates import PredicateRegistry
+from agentmem.extract.resolver import _same_marks, lexical_key, trigram_jaccard
 from agentmem.gardener.contradictions import resolve
 from agentmem.models import AliasSource, Entity, EntityAlias, MergeRecord
 from agentmem.store.base import ClaimKey, Store, StoreError
@@ -114,6 +117,70 @@ def undo(store: Store, merge_id: str, *, registry: PredicateRegistry | None = No
     keys |= {k for e in losers for k in _keys(store, e.entity_id)}
     _resolve(store, keys, registry)
     return undone
+
+
+class Candidate(NamedTuple):
+    """A pair of canonical entities that look like one: ``winner`` is the older."""
+
+    winner: str
+    loser: str
+    score: float
+    lexical: float
+
+
+def find_candidates(
+    store: Store,
+    *,
+    threshold: float,
+    lexical_threshold: float,
+    neighbours: int = 5,
+    stop: threading.Event | None = None,
+) -> list[Candidate]:
+    """Blocking: pairs of the same type with embedding cosine >= ``threshold`` and similar names.
+
+    A pair below either threshold is never returned. Pairs whose merge was undone are skipped,
+    so that an undo is not merged again by the next run. Oldest entity first, best score first.
+    """
+    refused = {
+        frozenset((m.winner_id, loser))
+        for m in store.list_merges()
+        if m.undone_at
+        for loser in m.loser_ids
+    }
+    order: dict[str, int] = {}
+    for name in store.list_entity_names():
+        order.setdefault(name.canonical_id, len(order))
+    found: dict[frozenset[str], Candidate] = {}
+    for entity_id in order:
+        if stop is not None and stop.is_set():
+            break
+        entity = store.get_entity(entity_id)
+        if entity is None or entity.embedding is None or entity.merged_into is not None:
+            continue
+        for hit in store.search_entities(entity.embedding, neighbours + 1):
+            other = hit.entity
+            pair = frozenset((entity.entity_id, other.entity_id))
+            if other.entity_id == entity.entity_id or pair in found or pair in refused:
+                continue
+            if other.type != entity.type or hit.score < threshold:
+                continue
+            lexical = _lexical(entity.name, other.name)
+            if lexical < lexical_threshold:
+                continue
+            first, second = sorted((entity, other), key=lambda e: order.get(e.entity_id, 0))
+            found[pair] = Candidate(first.entity_id, second.entity_id, float(hit.score), lexical)
+    return sorted(found.values(), key=lambda c: (-c.score, c.winner, c.loser))
+
+
+def _lexical(first: str, second: str) -> float:
+    a, b = lexical_key(first), lexical_key(second)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if not _same_marks(a, b):
+        return 0.0
+    return trigram_jaccard(a, b)
 
 
 def _canonical(store: Store, entity_id: str) -> Entity:

@@ -21,6 +21,7 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
+from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.logging import configure_logging
@@ -85,6 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     garden.add_argument("--once", action="store_true", help="run once and exit (the default)")
     garden.set_defaults(run=_garden)
+    merges = commands.add_parser("merges", help="audit or undo entity merges")
+    merge_commands = merges.add_subparsers(title="merge commands", metavar="ACTION", required=True)
+    merge_commands.add_parser("list", help="list merges").set_defaults(run=_merges_list)
+    undo = merge_commands.add_parser("undo", help="undo a merge")
+    undo.add_argument("merge_id", metavar="MERGE_ID")
+    undo.set_defaults(run=_merges_undo)
     return parser
 
 
@@ -185,6 +192,32 @@ def _garden(args: argparse.Namespace) -> int:
                 stats = ", ".join(f"{k}={v}" for k, v in sorted(run.stats.items()))
                 print(f"{run.job}: ok ({_printable(stats)})")
     return 1 if failed else 0
+
+
+def _merges_list(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        merges = engine.list_merges()
+    if not merges:
+        print("no merges")
+    for m in merges:
+        status = f" undone={m.undone_at.isoformat()}" if m.undone_at else ""
+        print(
+            f"{_printable(m.merge_id)} winner={_printable(m.winner_id)} "
+            f"losers={_printable(','.join(m.loser_ids))} score={m.score:.3f} "
+            f"reason={_printable(m.reason)}{status}"
+        )
+    return 0
+
+
+def _merges_undo(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        try:
+            record = engine.undo_merge(args.merge_id)
+        except MergeError as error:
+            _error(str(error))
+            return 1
+    print(f"undid merge {_printable(record.merge_id)}: restored {len(record.loser_ids)} entities")
+    return 0
 
 
 def _load(args: argparse.Namespace) -> Settings:

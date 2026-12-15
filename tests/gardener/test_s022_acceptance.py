@@ -104,9 +104,9 @@ def test_one_row_per_registered_job_with_stats(engine, registry):
 
     report = engine.run_gardener_once()
 
-    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP, "alpha", "beta"]
+    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP, "dedup", "alpha", "beta"]
     rows = {row.job: row for row in engine._store.list_gardener_runs()}
-    assert sorted(rows) == sorted(["alpha", "beta", CONTRADICTION_SWEEP])
+    assert sorted(rows) == sorted(["alpha", "beta", "dedup", CONTRADICTION_SWEEP])
     for run in report.runs:
         row = rows[run.job]
         assert row.run_id == run.run_id, "the report and the stored row are not the same run"
@@ -146,7 +146,7 @@ def test_contradiction_sweep_is_registered_first_and_resolves_a_real_contradicti
 
     report = run_jobs(ctx, jobs.job_names())
 
-    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP]
+    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP, "dedup"]
     stats = report.runs[0].stats
     assert stats["keys"] == 1
     assert stats["superseded"] == 1
@@ -192,7 +192,13 @@ def test_failing_job_is_logged_persisted_and_others_still_run(engine, registry, 
     with caplog.at_level(logging.ERROR, logger="agentmem.gardener.jobs"):
         report = engine.run_gardener_once()
 
-    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP, "alpha", "boom", "zeta"]
+    assert [run.job for run in report.runs] == [
+        CONTRADICTION_SWEEP,
+        "dedup",
+        "alpha",
+        "boom",
+        "zeta",
+    ]
     rows = {row.job: row for row in engine._store.list_gardener_runs()}
     assert rows["boom"].error == "ValueError: bad stats"
     assert rows["boom"].finished_at is not None, "a failed run was left unfinished"

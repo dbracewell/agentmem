@@ -51,7 +51,9 @@ def test_once_exits_0_and_prints_one_summary_line_per_job(config, registry, caps
     assert "contradiction_sweep: ok (" in out
     assert "audit: ok (" in out and "rows=7" in out
     assert RAN == ["audit"]
-    assert sorted(row.job for row in runs(config())) == sorted(["audit", CONTRADICTION_SWEEP])
+    assert sorted(row.job for row in runs(config())) == sorted(
+        ["audit", "dedup", CONTRADICTION_SWEEP]
+    )
 
 
 def test_repeated_job_option_runs_only_those_jobs(config, registry, capsys):

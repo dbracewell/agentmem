@@ -196,6 +196,8 @@ class GardenerSettings(Section):
     idle_seconds: NonNegativeFloat = 30.0
     batch_size: PositiveInt = 200
     dedup_threshold: Fraction = 0.9
+    dedup_lexical_threshold: Fraction = 0.6
+    """Names must also share this much (trigram Jaccard) for the dedup job to merge them."""
     review_margin: Fraction = 0.1
     """Contradictions with confidences closer than this are flagged ``needs_review``."""
 
