@@ -165,3 +165,72 @@ def test_model_failures_are_not_hidden(hashing_embedder, scripted_llm):
 def test_invalid_limits_are_rejected(hashing_embedder, scripted_llm, top_k, candidates):
     with pytest.raises(ValueError):
         VectorRAG(hashing_embedder, scripted_llm, top_k=top_k, candidates=candidates)
+
+
+def test_rrf_combines_dense_and_lexical_signals_across_candidates(scripted_llm):
+    rag = VectorRAG(SynonymEmbedder(), scripted_llm, top_k=3, candidates=3)
+    rag.ingest(
+        [
+            note("Lunch was soup."),
+            note("Rain fell all week."),
+            note("Sam bought a red car."),
+            note("Sam drove his car to ZX81."),
+            note("Ticket ZX81 remains open."),
+        ]
+    )
+
+    found = texts(rag.retrieve("Which automobile is in ZX81?"))
+
+    assert found == [
+        "Sam drove his car to ZX81.",
+        "Sam bought a red car.",
+        "Ticket ZX81 remains open.",
+    ]
+
+
+def test_lexical_matching_normalizes_case_and_snake_case(scripted_llm):
+    rag = VectorRAG(SynonymEmbedder(), scripted_llm, top_k=1)
+    rag.ingest(
+        [
+            note("Alpha beta gamma."),
+            note("Delta epsilon zeta."),
+            note("Set max_retry_count to 5."),
+        ]
+    )
+
+    assert texts(rag.retrieve("What is RETRY?")) == ["Set max_retry_count to 5."]
+
+
+def test_as_of_before_all_inputs_returns_no_answer_without_calling_llm(
+    hashing_embedder, scripted_llm
+):
+    rag = VectorRAG(hashing_embedder, scripted_llm)
+    rag.ingest([note("Ann lives in Paris.", 3)])
+
+    assert rag.retrieve("Where does Ann live?", at(2)) == []
+    assert rag.answer("Where does Ann live?", at(2)) == NO_ANSWER
+    assert scripted_llm.calls == []
+
+
+def test_punctuation_only_passages_and_queries_do_not_fail(hashing_embedder, scripted_llm):
+    rag = VectorRAG(hashing_embedder, scripted_llm)
+    rag.ingest([note("???"), note("...")])
+
+    assert texts(rag.retrieve("!!!")) == ["???", "..."]
+
+
+def test_reset_isolates_full_answer_lifecycle(hashing_embedder, scripted_llm):
+    scripted_llm.queue("swordfish", "blue")
+    rag: MemorySystem = VectorRAG(hashing_embedder, scripted_llm)
+    rag.reset()
+
+    rag.ingest(items=[note("The password is swordfish.", 1)])
+    assert rag.answer(question="What is the password?", as_of=at(2)) == "swordfish"
+
+    rag.reset()
+    rag.ingest(items=[note("The door is blue.", 1)])
+    assert rag.answer(question="What is the password?", as_of=None) == "blue"
+
+    second_data = prompt_data(scripted_llm.prompts[1])
+    assert [p["text"] for p in second_data["passages"]] == ["The door is blue."]
+    assert "swordfish" not in scripted_llm.prompts[1]
