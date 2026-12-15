@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -83,3 +84,34 @@ def test_size_limit_still_applies_when_not_following(tmp_path):
     big.write_text("x" * 100)
     with pytest.raises(LoadError, match="larger than the limit"):
         load_file(big, max_bytes=10, follow_symlinks=False)
+
+
+def test_refusal_carries_the_symlink_reason(tmp_path):
+    # Without the O_NOFOLLOW branch in _read this becomes "cannot read file: ...", so the
+    # exact reason proves the ELOOP error is classified as a symbolic link.
+    target = tmp_path / "target.md"
+    target.write_text("secret")
+    link = tmp_path / "note.md"
+    link.symlink_to(target)
+    with pytest.raises(LoadError) as excinfo:
+        load_file(link, follow_symlinks=False)
+    assert excinfo.value.reason == "symbolic link"
+
+
+def test_symlink_swapped_in_during_a_directory_scan_is_refused(engine, tmp_path, monkeypatch):
+    # The U-37 race: the scan's symlink pre-check passes, and only the open can stop the swap.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    if not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("platform has no O_NOFOLLOW")
+    secret = tmp_path / "secret.md"
+    secret.write_text("secret")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "note.md").symlink_to(secret)
+
+    report = engine.ingest_path(root)
+
+    assert report.files_ingested == 0
+    assert report.files_skipped == 1
+    assert engine.document_paths() == []
+    assert [error.message for error in report.errors] == ["symbolic link"]
