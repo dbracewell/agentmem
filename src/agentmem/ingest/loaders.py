@@ -78,9 +78,7 @@ def load_file(path: str | os.PathLike[str], *, max_bytes: int = DEFAULT_MAX_BYTE
     else:
         text, encoding, lossy = _decode(path, data)
         metadata.update(encoding=encoding, decode_errors=lossy)
-    return LoadedFile(
-        path=path, kind=kind, text=text, mtime=mtime, pages=pages, metadata=metadata
-    )
+    return LoadedFile(path=path, kind=kind, text=text, mtime=mtime, pages=pages, metadata=metadata)
 
 
 def _read(path: Path, max_bytes: int) -> tuple[bytes, datetime]:

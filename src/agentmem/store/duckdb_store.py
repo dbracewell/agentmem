@@ -630,9 +630,7 @@ class DuckDBStore:
             self._require_claim(provenance.claim_id)
             chunk = self.get_chunk(provenance.chunk_id)
             if chunk is None or chunk.doc_id != provenance.doc_id:
-                raise StoreError(
-                    f"document {provenance.doc_id} has no chunk {provenance.chunk_id}"
-                )
+                raise StoreError(f"document {provenance.doc_id} has no chunk {provenance.chunk_id}")
             if provenance.live and self._rows(
                 "SELECT 1 FROM claim_provenance WHERE claim_id = ? AND chunk_id = ? AND live "
                 "AND start_offset IS NOT DISTINCT FROM CAST(? AS INTEGER) "

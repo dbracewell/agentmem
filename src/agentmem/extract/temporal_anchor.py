@@ -44,9 +44,7 @@ _MONTH_NAMES = (
     "december",
 )
 _MONTHS = {
-    key: number
-    for number, name in enumerate(_MONTH_NAMES, start=1)
-    for key in (name, name[:3])
+    key: number for number, name in enumerate(_MONTH_NAMES, start=1) for key in (name, name[:3])
 } | {"sept": 9}
 
 _FLAGS = re.ASCII | re.IGNORECASE

@@ -393,9 +393,7 @@ def test_aliases_match_unicode_normalized_form_and_deduplicate_canonical(
         store.add_entity(ada)
 
 
-def test_multi_step_claim_revisions_keep_every_old_column_immutable(
-    store, fixed_clock, add_entity
-):
+def test_multi_step_claim_revisions_keep_every_old_column_immutable(store, fixed_clock, add_entity):
     ada = add_entity("Ada")
     acme = add_entity("Acme", type="org")
     engine_co = add_entity("Engine Co", type="org")
@@ -751,9 +749,7 @@ def test_entities_claims_provenance_and_links_persist_across_reopen(tmp_path, fi
             added_at=t0,
         )
         store.add_alias(alias)
-        doc = Document(
-            source_id="src_1", path="p.md", content_hash="h", mtime=t0, tx_from=t0
-        )
+        doc = Document(source_id="src_1", path="p.md", content_hash="h", mtime=t0, tx_from=t0)
         chunk = store.put_document(
             doc, [Chunk(ord=0, text="Ada", text_hash="h", start_offset=0, end_offset=3)]
         ).chunks[0]

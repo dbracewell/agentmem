@@ -146,7 +146,7 @@ class ContradictionResolver:
         """The claims that take part, in the order in which their dates were stated."""
         originals = {c.claim_id: self._store.claim_history(c.claim_id)[0] for c in claims}
         absorbed_by = {
-            c.claim_id: c.cause.removeprefix("contradiction:")
+            c.claim_id: (c.cause or "").removeprefix("contradiction:")
             for c in claims
             if c.status is ClaimStatus.ARCHIVED and (c.cause or "").startswith("contradiction:")
         }
@@ -175,9 +175,10 @@ class ContradictionResolver:
                 # Closed by an earlier run: start again from the end the sources stated, since
                 # claims learned since may have given it another successor, or none.
                 ends = [c.valid_to for c in supporters[claim.claim_id]]
+                closed_ends = [e for e in ends if e is not None]
                 node_claim = claim.model_copy(
                     update={
-                        "valid_to": None if None in ends else max(ends),
+                        "valid_to": None if len(closed_ends) < len(ends) else max(closed_ends),
                         "status": ClaimStatus.ACTIVE,
                         "cause": None,
                     }
@@ -304,6 +305,11 @@ def _corroborate(node: _Node, support: _Node) -> _Node:
     dated = [c for c in (claim, other) if not _unknown(c)]
     start = min(dated, key=lambda c: c.valid_from) if dated else claim
     open_ended = claim.valid_to is None or other.valid_to is None
+    merged_end = (
+        None
+        if claim.valid_to is None or other.valid_to is None
+        else max(claim.valid_to, other.valid_to)
+    )
     seen = [t for t in (claim.last_referenced_at, other.last_referenced_at) if t is not None]
     dated_at = min(
         (n.dated_at for n in (node, support) if _date(n.claim) == _date(start)),
@@ -318,7 +324,7 @@ def _corroborate(node: _Node, support: _Node) -> _Node:
     return merged.with_claim(
         valid_from=start.valid_from,
         valid_from_precision=start.valid_from_precision,
-        valid_to=None if open_ended else max(claim.valid_to, other.valid_to),
+        valid_to=merged_end,
         status=ClaimStatus.ACTIVE if open_ended else claim.status,
         # Noisy-OR: independent support raises confidence and never passes 1.
         confidence=min(1.0, 1 - (1 - claim.confidence) * (1 - other.confidence)),

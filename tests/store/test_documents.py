@@ -480,9 +480,7 @@ def test_sql_injection_payloads_across_methods(store, fixed_clock):
     store.log_ingest(entry)
     assert store.list_ingest_log(payload) == [entry]
 
-    run = GardenerRun(
-        run_id=payload, job=payload, started_at=fixed_clock.now(), error=payload
-    )
+    run = GardenerRun(run_id=payload, job=payload, started_at=fixed_clock.now(), error=payload)
     store.save_gardener_run(run)
     assert store.list_gardener_runs(payload) == [run]
 

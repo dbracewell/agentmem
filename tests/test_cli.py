@@ -46,9 +46,7 @@ def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkey
         '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "k"\n',
     ],
 )
-def test_implicit_untrusted_config_rejected_until_passed_with_flag(
-    model_toml, project, capsys
-):
+def test_implicit_untrusted_config_rejected_until_passed_with_flag(model_toml, project, capsys):
     (project / "agentmem.toml").write_text('[embedding]\nprovider = "hashing"\n' + model_toml)
     note = project / "note.md"
     note.write_text("hello")
@@ -333,9 +331,7 @@ def test_cli_entrypoint_process_exit_codes(project):
     ok = subprocess.run([agentmem_bin, "--help"], capture_output=True, text=True, check=False)
     assert ok.returncode == 0
 
-    usage = subprocess.run(
-        [agentmem_bin, "ingest"], capture_output=True, text=True, check=False
-    )
+    usage = subprocess.run([agentmem_bin, "ingest"], capture_output=True, text=True, check=False)
     assert usage.returncode == 2
 
     runtime = subprocess.run(

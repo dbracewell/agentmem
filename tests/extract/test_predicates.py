@@ -86,8 +86,10 @@ def test_default_cardinality_is_configurable():
         {"a": {"cardinality": "many"}},
         {"a": {"cardinality": "single", "synonym": ["b"]}},
         {"a": {}},
-        {"a": {"cardinality": "single", "synonyms": ["c"]}, "b": {"cardinality": "multi",
-                                                                  "synonyms": ["C"]}},
+        {
+            "a": {"cardinality": "single", "synonyms": ["c"]},
+            "b": {"cardinality": "multi", "synonyms": ["C"]},
+        },
         {"a": {"cardinality": "single", "synonyms": ["b"]}, "b": {"cardinality": "multi"}},
     ],
 )
