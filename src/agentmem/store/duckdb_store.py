@@ -23,6 +23,7 @@ from agentmem.models import (
     Claim,
     ClaimLink,
     ClaimStatus,
+    Community,
     Document,
     Entity,
     EntityAlias,
@@ -30,6 +31,7 @@ from agentmem.models import (
     GraphStats,
     IngestLogEntry,
     LinkKind,
+    MergeRecord,
     Provenance,
     Source,
 )
@@ -38,6 +40,7 @@ from agentmem.store import temporal
 from agentmem.store.base import (
     ChunkHit,
     ClaimKey,
+    CommunityHit,
     DocumentWrite,
     EmbeddingMismatchError,
     EntityHit,
@@ -864,6 +867,213 @@ class DuckDBStore:
     def get_run(self, run_id: str) -> RunManifest | None:
         rows = self._rows("SELECT manifest FROM runs WHERE run_id = ?", [run_id])
         return RunManifest.model_validate_json(rows[0]["manifest"]) if rows else None
+
+    def insert_run_manifest(self, manifest: RunManifest) -> None:
+        self.add_run(manifest)
+
+    def list_runs(self, *, limit: int | None = None) -> list[RunManifest]:
+        sql = "SELECT manifest FROM runs ORDER BY started_at DESC, run_id DESC"
+        rows = self._rows(*_limited(sql, [], limit))
+        return [RunManifest.model_validate_json(row["manifest"]) for row in rows]
+
+    def start_run(self, job: str) -> GardenerRun:
+        run = GardenerRun(job=job, started_at=self._clock.now())
+        self.save_gardener_run(run)
+        return run
+
+    def finish_run(
+        self, run_id: str, stats: Mapping[str, Any] | None = None, error: str | None = None
+    ) -> GardenerRun:
+        with self._transaction():
+            rows = self._rows("SELECT * FROM gardener_runs WHERE run_id = ?", [run_id])
+            if not rows:
+                raise StoreError(f"unknown gardener run: {run_id}")
+            run = _gardener_run(rows[0])
+            if run.finished_at is not None:
+                raise StoreError(f"gardener run {run_id} is already finished")
+            finished = run.model_copy(
+                update={
+                    "finished_at": max(self._clock.now(), run.started_at),
+                    "stats": dict(stats or {}),
+                    "error": error,
+                }
+            )
+            self.save_gardener_run(finished)
+        return finished
+
+    # --- merges --------------------------------------------------------------
+
+    def insert_merge(self, merge: MergeRecord) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO merges (merge_id, winner_id, loser_ids, reason, score, created_at, "
+                "undone_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    merge.merge_id,
+                    merge.winner_id,
+                    json.dumps(merge.loser_ids),
+                    merge.reason,
+                    merge.score,
+                    merge.created_at,
+                    merge.undone_at,
+                ],
+            )
+
+    def get_merge(self, merge_id: str) -> MergeRecord | None:
+        rows = self._rows("SELECT * FROM merges WHERE merge_id = ?", [merge_id])
+        return _merge(rows[0]) if rows else None
+
+    def list_merges(
+        self, *, include_undone: bool = True, limit: int | None = None
+    ) -> list[MergeRecord]:
+        sql = (
+            "SELECT * FROM merges WHERE ? OR undone_at IS NULL "
+            "ORDER BY created_at DESC, merge_id DESC"
+        )
+        return [_merge(row) for row in self._rows(*_limited(sql, [include_undone], limit))]
+
+    def mark_merge_undone(self, merge_id: str) -> MergeRecord:
+        with self._transaction() as cursor:
+            merge = self.get_merge(merge_id)
+            if merge is None:
+                raise StoreError(f"unknown merge: {merge_id}")
+            if merge.undone_at is not None:
+                raise StoreError(f"merge {merge_id} is already undone")
+            now = self._clock.now()
+            cursor.execute("UPDATE merges SET undone_at = ? WHERE merge_id = ?", [now, merge_id])
+        return merge.model_copy(update={"undone_at": now})
+
+    def set_canonical(self, entity_id: str, canonical_id: str) -> list[Entity]:
+        with self._transaction() as cursor:
+            entity = self._require_entity(entity_id)
+            target = self._require_entity(canonical_id).canonical_id
+            now = self._clock.now()
+            if canonical_id == entity_id:
+                if entity.canonical_id == entity_id and entity.merged_into is None:
+                    return []
+                cursor.execute(
+                    "UPDATE entities SET canonical_id = entity_id, merged_into = NULL, "
+                    "updated_at = ? WHERE entity_id = ?",
+                    [now, entity_id],
+                )
+                restored = self.get_entity(entity_id)
+                return [restored] if restored is not None else []
+            group = [
+                row["entity_id"]
+                for row in self._rows(
+                    "SELECT entity_id FROM entities WHERE canonical_id = ? OR entity_id = ?",
+                    [entity_id, entity_id],
+                )
+            ]
+            if target in group:
+                raise StoreError(f"cannot merge {entity_id} into {canonical_id}, one of its own")
+            cursor.execute(
+                "UPDATE entities SET canonical_id = ?, updated_at = ? "  # noqa: S608 - placeholders
+                f"WHERE entity_id IN ({', '.join('?' * len(group))})",
+                [target, now, *group],
+            )
+            cursor.execute(
+                "UPDATE entities SET merged_into = ? WHERE entity_id = ?", [canonical_id, entity_id]
+            )
+            return [e for e in (self.get_entity(i) for i in group) if e is not None]
+
+    # --- communities ---------------------------------------------------------
+
+    def upsert_community(self, community: Community) -> None:
+        if community.embedding is not None and len(community.embedding) != self.embed_dim:
+            raise StoreError(
+                f"community {community.community_id} has an embedding of length "
+                f"{len(community.embedding)}, expected {self.embed_dim}"
+            )
+        with self._transaction() as cursor:
+            cursor.execute(
+                "INSERT INTO communities (community_id, level, member_ids, summary, "
+                "summary_model, member_hash, embedding, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (community_id) DO UPDATE SET "
+                "level = excluded.level, member_ids = excluded.member_ids, "
+                "summary = excluded.summary, summary_model = excluded.summary_model, "
+                "member_hash = excluded.member_hash, embedding = excluded.embedding, "
+                "updated_at = excluded.updated_at",
+                [
+                    community.community_id,
+                    community.level,
+                    json.dumps(community.member_ids),
+                    community.summary,
+                    community.summary_model,
+                    community.member_hash,
+                    community.embedding,
+                    community.updated_at,
+                ],
+            )
+
+    def list_communities(self, *, level: int | None = None) -> list[Community]:
+        rows = self._rows(
+            "SELECT * FROM communities WHERE CAST(? AS INTEGER) IS NULL OR level = ? "
+            "ORDER BY level, community_id",
+            [level, level],
+        )
+        return [_community(row) for row in rows]
+
+    def search_communities(
+        self, vec: Sequence[float], k: int, *, level: int | None = None
+    ) -> list[CommunityHit]:
+        query = self._query_vector(vec)
+        if query is None:
+            return []
+        sql = (
+            "SELECT * FROM (SELECT *, "  # noqa: S608 - only the integer embed_dim is interpolated
+            f"array_cosine_similarity(embedding, CAST(? AS FLOAT[{self.embed_dim}])) AS score "
+            "FROM communities WHERE embedding IS NOT NULL "
+            "AND (CAST(? AS INTEGER) IS NULL OR level = ?)) "
+            "WHERE NOT isnan(score) ORDER BY score DESC, community_id"
+        )
+        hits = []
+        for row in self._rows(*_limited(sql, [query, level, level], k)):
+            score = row.pop("score")
+            hits.append(CommunityHit(_community(row), score))
+        return hits
+
+    # --- ablation only -------------------------------------------------------
+
+    def overwrite_claim_in_place(self, version_id: str, changes: Mapping[str, Any]) -> Claim:
+        """The only ``UPDATE`` of a claim row's content. Ablation only (``--overwrite-only``)."""
+        if fixed := _VERSION_FIELDS & changes.keys():
+            raise StoreError(f"an overwrite cannot set {', '.join(sorted(fixed))}")
+        with self._transaction() as cursor:
+            current = self.get_claim_version(version_id)
+            if current is None:
+                raise StoreError(f"unknown claim version: {version_id}")
+            values = current.model_dump()
+            values.update(changes)
+            updated = Claim.model_validate(values)
+            for entity_id in (updated.subject_id, updated.object_entity_id):
+                if entity_id is not None:
+                    self._require_entity(entity_id)
+            content = [c for c in _CLAIM_COLUMNS if c not in _VERSION_FIELDS]
+            dumped = updated.model_dump()
+            dumped["valid_from_precision"] = updated.valid_from_precision.value
+            dumped["status"] = updated.status.value
+            cursor.execute(
+                f"UPDATE claims SET {', '.join(f'{c} = ?' for c in content)} "  # noqa: S608 - model field names
+                "WHERE version_id = ?",
+                [*(dumped[c] for c in content), version_id],
+            )
+        return updated
+
+
+def _gardener_run(row: dict[str, Any]) -> GardenerRun:
+    return GardenerRun.model_validate({**row, "stats": json.loads(row["stats"])})
+
+
+def _merge(row: dict[str, Any]) -> MergeRecord:
+    return MergeRecord.model_validate({**row, "loser_ids": json.loads(row["loser_ids"])})
+
+
+def _community(row: dict[str, Any]) -> Community:
+    embedding = list(row["embedding"]) if row["embedding"] is not None else None
+    return Community.model_validate(
+        {**row, "member_ids": json.loads(row["member_ids"]), "embedding": embedding}
+    )
 
 
 def _connect(database: str) -> duckdb.DuckDBPyConnection:
