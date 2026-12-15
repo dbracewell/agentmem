@@ -27,6 +27,10 @@ EXPECTED = {
 }
 
 
+# Valid as configuration, but the client refuses a query string.
+UNUSABLE_URL = "http://localhost:1/v1?x=1"
+
+
 def settings_for(mode, models=MODELS):
     return load_settings(env={}, overrides={"models": models, "ablation": {"tiering_mode": mode}})
 
@@ -79,7 +83,7 @@ def test_all_small_ignores_a_broken_frontier_model():
 
 
 def test_frontier_only_ignores_broken_small_models():
-    models = MODELS | {"extraction": {"base_url": "not a url"}}
+    models = MODELS | {"extraction": {"base_url": UNUSABLE_URL}}
     with ModelRouter.from_settings(settings_for("frontier-only", models), env={}) as router:
         assert set(router.model_ids().values()) == {"large"}
 
@@ -210,7 +214,7 @@ def test_default_settings_build_all_small_router_without_frontier():
 
 
 def test_tiered_ignores_broken_or_missing_small_synthesis_model():
-    models = MODELS | {"synthesis": {"base_url": "not a url"}}
+    models = MODELS | {"synthesis": {"base_url": UNUSABLE_URL}}
     with ModelRouter.from_settings(settings_for("tiered", models), env={}) as router:
         assert router.model_ids() == EXPECTED[TieringMode.TIERED]
 
@@ -260,7 +264,7 @@ def test_tiered_missing_required_small_client_and_frontier_only_bad_frontier():
             large=ScriptedLLM(),
         )
 
-    models = MODELS | {"frontier": {"base_url": "not a url"}}
+    models = MODELS | {"frontier": {"model": "large", "base_url": UNUSABLE_URL}}
     with pytest.raises(ConfigError, match=r"models\.frontier: "):
         ModelRouter.from_settings(settings_for("frontier-only", models), env={})
 

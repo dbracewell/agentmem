@@ -30,6 +30,55 @@ def test_unknown_argument_is_a_usage_error():
     assert exit_info.value.code == 2
 
 
+@pytest.mark.parametrize("command", [["init"], ["ingest", "."]])
+def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", "~no-such-user-x/a.toml", *command]) == 1
+    error = capsys.readouterr().err
+    assert "no such user" in error
+    assert "RuntimeError" not in error
+
+
+@pytest.mark.parametrize(
+    "model_toml",
+    [
+        '[models.extraction]\napi_key_env = "HOME"\n',
+        '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "k"\n',
+    ],
+)
+def test_implicit_untrusted_config_rejected_until_passed_with_flag(
+    model_toml, project, capsys
+):
+    (project / "agentmem.toml").write_text('[embedding]\nprovider = "hashing"\n' + model_toml)
+    note = project / "note.md"
+    note.write_text("hello")
+
+    assert main(["ingest", str(note)]) == 1
+    assert "pass --config" in capsys.readouterr().err
+
+    assert main(["--config", "agentmem.toml", "ingest", str(note)]) == 0
+    assert "1 ingested" in capsys.readouterr().out
+
+
+def test_init_rejects_untrusted_implicit_config_until_passed_with_flag(project, capsys):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n[models.extraction]\napi_key_env = "HOME"\n'
+    )
+    assert main(["init"]) == 1
+    assert "pass --config" in capsys.readouterr().err
+    assert not (project / ".agentmem" / "memory.duckdb").exists()
+
+    assert main(["--config", "agentmem.toml", "init"]) == 0
+    assert (project / ".agentmem" / "memory.duckdb").is_file()
+
+
+def test_unknown_user_in_db_flag_is_a_config_error(project, capsys):
+    assert main(["--db", "~no-such-user-x/memory.duckdb", "ingest", "."]) == 1
+    error = capsys.readouterr().err
+    assert "no such user" in error
+    assert "RuntimeError" not in error
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])

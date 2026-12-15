@@ -12,7 +12,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from agentmem import __version__
-from agentmem.config import DEFAULT_CONFIG_FILE, ConfigError, Settings, load_settings
+from agentmem.config import (
+    DEFAULT_CONFIG_FILE,
+    ConfigError,
+    Settings,
+    expand_user,
+    load_settings,
+)
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
 from agentmem.logging import configure_logging
@@ -86,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _init(args: argparse.Namespace) -> int:
-    config = Path(args.config or DEFAULT_CONFIG_FILE).expanduser()
+    config = expand_user(Path(args.config or DEFAULT_CONFIG_FILE))
     created = _write_config(config, args.db)
     settings = _load(args)
     existed = os.path.exists(settings.db_path)
