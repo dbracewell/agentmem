@@ -6,6 +6,9 @@ in valid time: each one is closed where the next begins and linked ``SUPERSEDED_
 ``multi`` predicates never conflict. No claim row is deleted: every change is a new version,
 and a claim folded into another one is kept as ``archived``.
 
+Between claims that valid time cannot order, the one whose date was stated later wins. A claim
+that takes its date from a claim folded into it also takes that claim's place in such a tie.
+
 The new claims are already stored when they are resolved, so :meth:`resolve` compares all the
 claims of a key and writes only what differs. Running it again therefore changes nothing.
 """
@@ -52,6 +55,8 @@ class _Node:
     claim: Claim
     first_seen: tuple
     """When the claim was first believed; revisions move ``tx_from``, this does not move."""
+    dated_at: tuple
+    """``first_seen`` of the claim that first stated this one's date; orders ties."""
     object_id: str | None
     """The canonical object entity."""
 
@@ -82,10 +87,7 @@ class ContradictionResolver:
     def _resolve_key(self, key: ClaimKey, report: ResolveReport) -> None:
         claims = self._store.list_claims(key.subject_id, predicate=key.predicate)
         live = (ClaimStatus.ACTIVE, ClaimStatus.SUPERSEDED)
-        nodes = sorted(
-            (self._node(claim) for claim in claims if claim.status in live),
-            key=lambda node: node.first_seen,
-        )
+        nodes = self._nodes(claims, live)
         single = self._registry.cardinality(key.predicate) is Cardinality.SINGLE
 
         folded: list[tuple[_Node, str]] = []  # (archived node, claim_id that absorbed it)
@@ -138,13 +140,38 @@ class ContradictionResolver:
                 )
             )
 
-    def _node(self, claim: Claim) -> _Node:
-        first = self._store.claim_history(claim.claim_id)[0]
-        object_id = None
-        if claim.object_entity_id is not None:
-            entity = self._store.get_canonical_entity(claim.object_entity_id)
-            object_id = entity.entity_id if entity else claim.object_entity_id
-        return _Node(claim, claim, (first.tx_from, claim.claim_id), object_id)
+    def _nodes(self, claims: list[Claim], live: tuple[ClaimStatus, ...]) -> list[_Node]:
+        """The claims that take part, in the order in which their dates were stated."""
+        originals = {c.claim_id: self._store.claim_history(c.claim_id)[0] for c in claims}
+        absorbed_by = {
+            c.claim_id: c.cause.removeprefix("contradiction:")
+            for c in claims
+            if c.status is ClaimStatus.ARCHIVED and (c.cause or "").startswith("contradiction:")
+        }
+        supporters: dict[str, list[Claim]] = {}
+        for claim_id, original in originals.items():
+            target = claim_id
+            while target in absorbed_by:
+                target = absorbed_by[target]
+            supporters.setdefault(target, []).append(original)
+
+        nodes = []
+        for claim in claims:
+            if claim.status not in live:
+                continue
+            first_seen = (originals[claim.claim_id].tx_from, claim.claim_id)
+            stated = [
+                (c.tx_from, c.claim_id)
+                for c in supporters.get(claim.claim_id, [])
+                if _date(c) == _date(claim)
+            ]
+            object_id = None
+            if claim.object_entity_id is not None:
+                entity = self._store.get_canonical_entity(claim.object_entity_id)
+                object_id = entity.entity_id if entity else claim.object_entity_id
+            dated_at = min(stated, default=first_seen)
+            nodes.append(_Node(claim, claim, first_seen, dated_at, object_id))
+        return sorted(nodes, key=lambda node: node.dated_at)
 
     def _supersede(
         self, chain: list[_Node], links: list[tuple[str, str, LinkKind]], flagged: set[str]
@@ -176,6 +203,10 @@ def _unknown(claim: Claim) -> bool:
     return claim.valid_from_precision is TimePrecision.UNKNOWN
 
 
+def _date(claim: Claim) -> tuple:
+    return claim.valid_from, claim.valid_from_precision
+
+
 def _tied(a: Claim, b: Claim) -> bool:
     """Whether valid time cannot say which of two claims is newer."""
     return a.valid_from == b.valid_from or (_unknown(a) and _unknown(b))
@@ -202,7 +233,7 @@ def _group_by_object(nodes: list[_Node]) -> list[list[_Node]]:
 def _in_valid_order(nodes: list[_Node]) -> list[_Node]:
     """Order by ``valid_from``; between tied claims the one seen later comes later.
 
-    ``nodes`` come in the order they were first seen. Inserting them one by one, rather than
+    ``nodes`` come in the order their dates were stated. Inserting them one by one, rather than
     sorting, is what lets two claims of unknown date keep that order whatever their timestamps.
     """
     ordered: list[_Node] = []
@@ -232,7 +263,7 @@ def _fold(ordered: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
             chain.append(node)
             continue
         kept, dropped = sorted((previous, node), key=lambda n: n.first_seen)
-        chain[-1] = _corroborate(kept, dropped.claim)
+        chain[-1] = _corroborate(kept, dropped)
         folded.append(
             (
                 dropped.with_claim(
@@ -244,14 +275,18 @@ def _fold(ordered: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
     return chain
 
 
-def _corroborate(node: _Node, other: Claim) -> _Node:
-    """``node`` with the support of ``other``, which states the same thing."""
-    claim = node.claim
+def _corroborate(node: _Node, support: _Node) -> _Node:
+    """``node`` with the support of ``support``, which states the same thing."""
+    claim, other = node.claim, support.claim
     dated = [c for c in (claim, other) if not _unknown(c)]
     start = min(dated, key=lambda c: c.valid_from) if dated else claim
     open_ended = claim.valid_to is None or other.valid_to is None
     seen = [t for t in (claim.last_referenced_at, other.last_referenced_at) if t is not None]
-    return node.with_claim(
+    dated_at = min(
+        (n.dated_at for n in (node, support) if _date(n.claim) == _date(start)),
+        default=node.dated_at,
+    )
+    return replace(node, dated_at=dated_at).with_claim(
         valid_from=start.valid_from,
         valid_from_precision=start.valid_from_precision,
         valid_to=None if open_ended else max(claim.valid_to, other.valid_to),

@@ -256,6 +256,39 @@ def test_second_run_changes_nothing_and_no_row_is_deleted(store, add_claim, run)
     assert store.list_unconsolidated_keys() == []
 
 
+def test_a_date_taken_from_a_restatement_keeps_its_place_in_a_tie(store, add_claim, run):
+    # "globex" is restated for the same date as "acme", after it: the later statement wins.
+    globex = add_claim("globex")
+    run()
+    acme = add_claim("acme", Y2019)
+    run()
+    add_claim("globex", Y2019)
+    run()
+    after = snapshot(store, [globex, acme])
+
+    assert run() == ResolveReport()
+    assert snapshot(store, [globex, acme]) == after
+    assert store.get_claim(globex).status is ClaimStatus.ACTIVE
+    assert store.get_claim(acme).status is ClaimStatus.SUPERSEDED
+
+
+def test_an_inherited_date_does_not_reorder_claims_on_the_next_run(store, add_claim, run):
+    first = add_claim("acme", Y2023)
+    run()
+    other = add_claim("globex", Y2021)
+    add_claim("acme", datetime(2035, 1, 1, tzinfo=UTC))
+    run()
+    add_claim("globex", Y2021)
+    run()
+    add_claim("acme", Y2021)
+    run()
+    after = snapshot(store, [first, other])
+
+    assert run() == ResolveReport()
+    assert snapshot(store, [first, other]) == after
+    assert store.get_claim(first).status is ClaimStatus.ACTIVE
+
+
 def test_retracted_claims_take_no_part(store, add_claim, run):
     kept = add_claim("acme", Y2019)
     add_claim("globex", Y2021, status=ClaimStatus.RETRACTED)
