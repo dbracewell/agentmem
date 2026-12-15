@@ -178,3 +178,82 @@ def test_a_dataset_that_cannot_be_read_fails_before_anything_is_written(tmp_path
     with pytest.raises(OSError):
         harness.run_benchmark("fake", boom(), RecordingSystem(), ConstJudge(), Settings(), out)
     assert not (out / "summary.json").exists()
+
+
+LINE_KEYS = {
+    "item_id",
+    "question",
+    "gold_answer",
+    "query_type",
+    "tests_update",
+    "prediction",
+    "verdict",
+    "token_f1",
+    "exact_match",
+    "latency_seconds",
+    "error",
+}
+
+
+def test_a_result_line_holds_the_prediction_and_its_metrics(tmp_path):
+    result = run(tmp_path, [item(1), item(2, update=True)])
+
+    rows = lines(tmp_path)
+    assert [set(row) for row in rows] == [LINE_KEYS, LINE_KEYS]
+    assert rows[0]["item_id"] == "q1"
+    assert rows[0]["query_type"] == str(QueryType.FACTUAL)
+    assert rows[0]["tests_update"] is False
+    assert rows[1]["tests_update"] is True
+    assert rows[0]["prediction"] == "fact 1"
+    assert rows[0]["verdict"] == "correct"
+    assert rows[0]["exact_match"] is True
+    assert rows[0]["token_f1"] == pytest.approx(1.0)
+    assert rows[0]["latency_seconds"] >= 0
+    assert rows[0]["error"] is None
+    summary = result.summary
+    assert summary["token_f1"] == pytest.approx(1.0)
+    assert summary["exact_match"] == 1.0
+    assert summary["latency_p95_seconds"] >= 0
+    assert summary["throughput_items_per_second"] > 0
+
+
+def test_a_failed_line_keeps_the_item_it_failed_on(tmp_path):
+    result = run(tmp_path, [item(1), item(2)], RecordingSystem(fail_on="fact 2"))
+
+    row = lines(tmp_path)[1]
+    assert set(row) == LINE_KEYS
+    assert (row["item_id"], row["question"], row["gold_answer"]) == (
+        "q2",
+        "what is fact 2?",
+        "fact 2",
+    )
+    assert row["tests_update"] is False
+    assert row["error"] == "LLMError: the model endpoint is down"
+    assert result.summary["items"] == 2
+
+
+def test_a_long_error_message_stays_bounded_and_on_one_line(tmp_path):
+    class Chatty(RecordingSystem):
+        def answer(self, question, as_of=None) -> str:
+            raise RuntimeError("x" * 5000 + "\nthe truth\n" + "y" * 5000)
+
+    result = run(tmp_path, [item(1), item(2)], Chatty())
+
+    rows = lines(tmp_path)
+    assert len(rows) == 2 == result.summary["errors"]
+    assert all(len(row["error"]) <= 300 for row in rows)
+    assert all("\n" not in row["error"] for row in rows)
+
+
+def test_every_line_is_written_before_the_next_item_starts(tmp_path):
+    out = tmp_path / "out"
+    seen: list[int] = []
+
+    class Watching(RecordingSystem):
+        def answer(self, question, as_of=None) -> str:
+            written = out / "results" / "fake.jsonl"
+            seen.append(len(written.read_text().splitlines()) if written.is_file() else 0)
+            return super().answer(question, as_of)
+
+    run(tmp_path, [item(1), item(2), item(3)], Watching())
+    assert seen == [0, 1, 2]
