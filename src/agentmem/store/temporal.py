@@ -28,7 +28,7 @@ def current(
     known, known_parameters = _known(known_at)
     subject, subject_parameters = _subject(entity_id, predicate)
     return (
-        f"SELECT c.* FROM claims c WHERE {subject} AND {known} "
+        f"SELECT c.* FROM claims c WHERE {subject} AND {known} "  # noqa: S608 - constant SQL; values are bound
         f"AND c.valid_to IS NULL AND c.status = ? ORDER BY {_ORDER}",
         [*subject_parameters, *known_parameters, ClaimStatus.ACTIVE.value],
     )
@@ -46,7 +46,7 @@ def as_of(
     known, known_parameters = _known(known_at)
     subject, subject_parameters = _subject(entity_id, predicate)
     return (
-        f"SELECT c.* FROM claims c WHERE {subject} AND {known} "
+        f"SELECT c.* FROM claims c WHERE {subject} AND {known} "  # noqa: S608 - constant SQL; values are bound
         "AND c.valid_from <= ? AND (c.valid_to IS NULL OR c.valid_to > ?) "
         f"AND c.status IN (?, ?) ORDER BY {_ORDER}",
         [
@@ -69,7 +69,7 @@ def timeline(entity_id: str, *, predicate: str | None = None) -> tuple[str, list
     known, known_parameters = _known(None)
     subject, subject_parameters = _subject(entity_id, predicate)
     return (
-        "SELECT c.*, l.to_claim_id AS link_to, l.tx_from AS link_tx_from FROM claims c "
+        "SELECT c.*, l.to_claim_id AS link_to, l.tx_from AS link_tx_from FROM claims c "  # noqa: S608 - constant SQL; values are bound
         "LEFT JOIN claim_links l ON l.from_claim_id = c.claim_id AND l.kind = ? "
         f"WHERE {subject} AND {known} ORDER BY {_ORDER}, l.tx_from, l.to_claim_id",
         [LinkKind.SUPERSEDED_BY.value, *subject_parameters, *known_parameters],

@@ -4,6 +4,7 @@ Later stories add methods to ``Store``; existing signatures do not change.
 """
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, NamedTuple, Protocol
 
@@ -16,6 +17,7 @@ from agentmem.models import (
     Entity,
     EntityAlias,
     GardenerRun,
+    GraphStats,
     IngestLogEntry,
     LinkKind,
     Model,
@@ -63,6 +65,14 @@ class EntityHit(NamedTuple):
     score: float
 
 
+class EntityName(NamedTuple):
+    """A normalized name or alias, with the canonical entity it stands for and that one's type."""
+
+    canonical_id: str
+    type: str
+    norm_name: str
+
+
 class TimelineEntry(NamedTuple):
     """One claim in a timeline, with the ``SUPERSEDED_BY`` links that lead away from it."""
 
@@ -74,6 +84,10 @@ class Store(Protocol):
     """The only persistence API. Writes are safe to call from several threads."""
 
     def close(self) -> None: ...
+
+    def transaction(self) -> AbstractContextManager[object]:
+        """Make the writes of this thread inside the block atomic; other writers wait."""
+        ...
 
     # --- meta ----------------------------------------------------------------
 
@@ -151,6 +165,10 @@ class Store(Protocol):
 
         Both sides are compared in normalized form. ``type`` filters the canonical entity.
         """
+        ...
+
+    def list_entity_names(self) -> list[EntityName]:
+        """Every name and alias of every entity, the oldest canonical entity first."""
         ...
 
     def add_alias(self, alias: EntityAlias) -> None:
@@ -291,6 +309,12 @@ class Store(Protocol):
 
         Each appears once, scored by the closest embedding among the entities merged with it.
         """
+        ...
+
+    # --- statistics ----------------------------------------------------------
+
+    def graph_stats(self) -> GraphStats:
+        """Current documents, chunks and claims, all entities and claim versions."""
         ...
 
     # --- logs and runs -------------------------------------------------------

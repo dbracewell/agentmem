@@ -1,10 +1,54 @@
-"""The ``agentmem`` command line. Subcommands are added by later stories."""
+"""The ``agentmem`` command line. Subcommands are added by later stories.
+
+Exit codes: 0 on success, 2 on usage errors (from ``argparse``), 1 on runtime errors.
+"""
 
 import argparse
+import json
+import logging
+import os
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from agentmem import __version__
+from agentmem.config import (
+    DEFAULT_CONFIG_FILE,
+    ConfigError,
+    Settings,
+    expand_user,
+    load_settings,
+)
+from agentmem.embed.base import EmbedderError
+from agentmem.engine import MemoryEngine
 from agentmem.logging import configure_logging
+from agentmem.models import IngestReport
+from agentmem.store.base import StoreError
+
+logger = logging.getLogger(__name__)
+
+_CONFIG_TEMPLATE = """\
+# AgentMem configuration. Every key that is left out keeps its default.
+
+db_path = {db_path}
+
+# Folders to watch; repeat the table for more than one.
+# [[sources]]
+# path = "~/notes"
+# kind = "markdown"        # markdown | pdf | code | text; omit for every supported type
+
+[embedding]
+# "fastembed" needs the 'embed' extra; "hashing" needs no model. A database keeps the
+# embedding settings it was created with.
+provider = "fastembed"
+model = "BAAI/bge-small-en-v1.5"
+dim = 384
+
+# The local OpenAI-compatible endpoint that extracts claims.
+# [models.extraction]
+# base_url = "http://localhost:8080/v1"
+# model = "qwen2.5-7b-instruct"
+"""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -16,6 +60,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-v", "--verbose", action="count", default=0, help="log more to stderr (repeatable)"
     )
+    parser.add_argument(
+        "--config", metavar="PATH", help=f"config file (default: ./{DEFAULT_CONFIG_FILE})"
+    )
+    parser.add_argument("--db", metavar="PATH", help="database file (overrides the config)")
+
+    commands = parser.add_subparsers(title="commands", metavar="COMMAND")
+    init = commands.add_parser("init", help="create the database and a default config file")
+    init.set_defaults(run=_init)
+    ingest = commands.add_parser("ingest", help="ingest files and directories once")
+    ingest.add_argument("paths", nargs="+", metavar="PATH")
+    ingest.set_defaults(run=_ingest)
     return parser
 
 
@@ -23,5 +78,84 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
-    parser.print_help()
+    if not hasattr(args, "run"):
+        parser.print_help()
+        return 0
+    try:
+        return args.run(args)
+    except (ConfigError, StoreError, EmbedderError, OSError) as error:
+        _error(str(error))
+    except Exception as error:
+        logger.debug("command failed", exc_info=True)
+        _error(f"{type(error).__name__}: {error}")
+    return 1
+
+
+def _init(args: argparse.Namespace) -> int:
+    config = expand_user(Path(args.config or DEFAULT_CONFIG_FILE))
+    created = _write_config(config, args.db)
+    settings = _load(args)
+    existed = os.path.exists(settings.db_path)
+    with MemoryEngine.open(settings):
+        pass
+    print(f"{'created' if created else 'kept existing'} config {_printable(config)}")
+    print(f"{'kept existing' if existed else 'created'} database {_printable(settings.db_path)}")
     return 0
+
+
+def _ingest(args: argparse.Namespace) -> int:
+    total_failed = False
+    with MemoryEngine.open(_load(args)) as engine:
+        for path in args.paths:
+            try:
+                report = engine.ingest_path(path)
+            except FileNotFoundError as error:
+                _error(str(error))
+                total_failed = True
+                continue
+            _print_report(path, report)
+            total_failed = total_failed or bool(report.errors)
+    return 1 if total_failed else 0
+
+
+def _load(args: argparse.Namespace) -> Settings:
+    return load_settings(args.config, overrides={"db_path": args.db})
+
+
+def _write_config(path: Path, db_path: str | None) -> bool:
+    """Write the default config file unless something is already at ``path``."""
+    default = Settings.model_fields["db_path"].default
+    # A JSON string is a valid TOML string.
+    value = json.dumps(str(db_path if db_path is not None else default), ensure_ascii=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Private, as the user may add an API key. O_EXCL never overwrites or follows a link.
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        file.write(_CONFIG_TEMPLATE.format(db_path=value))
+    return True
+
+
+def _print_report(path: str, report: IngestReport) -> None:
+    print(
+        f"{_printable(path)}: {report.files_ingested} ingested, "
+        f"{report.files_unchanged} unchanged, {report.files_skipped} skipped; "
+        f"chunks: {report.chunks_added} added, {report.chunks_reused} reused; "
+        f"claims: {report.claims_added} added, {report.claims_superseded} superseded, "
+        f"{report.claims_retracted} retracted"
+    )
+    for problem in report.errors:
+        _error(f"{problem.path}: {problem.message}")
+
+
+def _printable(text: object) -> str:
+    """File names are untrusted: keep control characters away from the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def _error(message: str) -> None:
+    # Line breaks are kept: configuration errors list one problem per line.
+    lines = "\n".join(_printable(line) for line in message.split("\n"))
+    print(f"agentmem: error: {lines}", file=sys.stderr)

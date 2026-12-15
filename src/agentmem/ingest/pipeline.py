@@ -1,0 +1,307 @@
+"""Incremental ingestion of one file at a time (architecture §2, §3).
+
+A changed file gets a new document version. Chunks whose text did not change are carried over with
+their embedding and provenance; only the others are embedded and handed to the extraction step.
+Claims left without live provenance get a ``retracted`` version. Failures are written to
+``ingest_log`` and reported, never raised, so one bad file does not stop the others.
+
+Chunks still to be extracted are remembered in the store's ``meta`` table, so a chunk whose
+extraction failed (or was interrupted) is tried again the next time its file is ingested.
+"""
+
+import json
+import logging
+import os
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+
+from agentmem.clock import Clock, SystemClock
+from agentmem.config import IngestSettings
+from agentmem.embed.base import Embedder
+from agentmem.ingest.chunking import chunk_file
+from agentmem.ingest.hashing import text_hash
+from agentmem.ingest.loaders import LoadError, load_file
+from agentmem.models import (
+    Chunk,
+    ClaimStatus,
+    Document,
+    IngestError,
+    IngestLogEntry,
+    IngestReport,
+    LoadedFile,
+    Source,
+)
+from agentmem.store.base import Store
+
+logger = logging.getLogger(__name__)
+
+ExtractStep = Callable[[Document, Chunk], IngestReport | None]
+"""Turn one stored chunk into claims.
+
+The step writes the claims and their provenance itself. It may return an ``IngestReport`` with the
+``claims_*`` and ``entities_created`` counts, and ``errors`` for output it rejected for good. It
+raises to have the chunk tried again at the next ingest of the file.
+"""
+
+_PENDING_KEY = "extract_pending:"
+_MAX_DETAIL_CHARS = 500
+
+
+def no_extraction(document: Document, chunk: Chunk) -> None:
+    """The default extraction step: do nothing."""
+
+
+class IngestPipeline:
+    """Keeps the store in step with source files. Calls are serialized."""
+
+    def __init__(
+        self,
+        store: Store,
+        embedder: Embedder,
+        *,
+        settings: IngestSettings | None = None,
+        clock: Clock | None = None,
+        extract: ExtractStep = no_extraction,
+    ) -> None:
+        self._store = store
+        self._embedder = embedder
+        self._settings = settings or IngestSettings()
+        self._clock = clock or SystemClock()
+        self._extract = extract
+        self._lock = threading.RLock()
+
+    def ingest_file(
+        self, path: str | os.PathLike[str], *, source_id: str | None = None
+    ) -> IngestReport:
+        """Ingest one file if its content changed.
+
+        ``source_id`` names the source of the document. Without it, the source of the current
+        version is kept, or a source whose root contains the file is used or created.
+        """
+        key = _key(path)
+        report = IngestReport()
+        with self._lock:
+            try:
+                self._ingest(key, source_id, report)
+            except LoadError as error:
+                report.files_skipped = 1
+                self._fail(report, key, "ingest", error.reason)
+            except Exception as error:
+                logger.debug("ingest of %r failed", key, exc_info=True)
+                self._fail(report, key, "ingest", f"{type(error).__name__}: {error}")
+        return report
+
+    def ingest_files(
+        self, paths: Iterable[str | os.PathLike[str]], *, source_id: str | None = None
+    ) -> IngestReport:
+        """Ingest each file in turn and add up the reports."""
+        total = IngestReport()
+        for path in paths:
+            add_report(total, self.ingest_file(path, source_id=source_id))
+        return total
+
+    def delete_file(self, path: str | os.PathLike[str]) -> IngestReport:
+        """Close the document of a deleted file and retract what only it supported.
+
+        A path without a current document is left alone.
+        """
+        key = _key(path)
+        report = IngestReport()
+        with self._lock:
+            try:
+                with self._store.transaction():
+                    closed = self._store.close_document(key)
+                    if closed is None:
+                        return report
+                    self._store.retire_provenance(closed.doc_id)
+                    retracted = self._retract_unsupported(f"deleted:{closed.doc_id}")
+                    self._set_pending(key, [])
+                    self._log(key, "delete", "ok", f"{retracted} claims retracted")
+                report.files_deleted = 1
+                report.claims_retracted = retracted
+            except Exception as error:
+                logger.debug("delete of %r failed", key, exc_info=True)
+                self._fail(report, key, "delete", f"{type(error).__name__}: {error}")
+        return report
+
+    # --- ingestion -------------------------------------------------------------
+
+    def _ingest(self, key: str, source_id: str | None, report: IngestReport) -> None:
+        loaded = load_file(key, max_bytes=self._settings.max_file_bytes)
+        content_hash = text_hash(loaded.text)
+        current = self._store.get_current_document(key)
+        if current is not None and current.content_hash == content_hash:
+            report.files_unchanged = 1
+            if waiting := self._pending(key):
+                self._run_extraction(current, waiting, report)
+                report.claims_retracted += self._retract_unsupported(f"changed:{current.doc_id}")
+            return
+
+        chunks = self._embed_new(chunk_file(loaded, self._settings), current)
+        with self._store.transaction():
+            document, pending, reused = self._write_version(
+                loaded, content_hash, current, source_id, chunks
+            )
+        report.files_ingested = 1
+        report.chunks_reused = reused
+        report.chunks_added = len(chunks) - reused
+
+        self._run_extraction(document, pending, report)
+        # After extraction, which may have found new support for a claim in the new chunks.
+        report.claims_retracted += self._retract_unsupported(f"changed:{document.doc_id}")
+        self._log(
+            key,
+            "ingest",
+            "ok",
+            f"{report.chunks_added} chunks added, {reused} reused, "
+            f"{report.claims_retracted} claims retracted",
+        )
+
+    def _embed_new(self, chunks: list[Chunk], current: Document | None) -> list[Chunk]:
+        """Embed the chunks that ``put_document`` will not carry over from ``current``."""
+        unchanged: dict[str, list[Chunk]] = {}
+        if current is not None:
+            for old in self._store.get_chunks(current.doc_id):
+                unchanged.setdefault(old.text_hash, []).append(old)
+        new: list[int] = []
+        for index, chunk in enumerate(chunks):
+            matches = unchanged.get(chunk.text_hash)
+            if not matches or matches.pop(0).embedding is None:
+                new.append(index)
+        if new:
+            vectors = self._embedder.embed([chunks[index].text for index in new])
+            for index, vector in zip(new, vectors, strict=True):
+                chunks[index] = chunks[index].model_copy(update={"embedding": vector.tolist()})
+        return chunks
+
+    def _write_version(
+        self,
+        loaded: LoadedFile,
+        content_hash: str,
+        current: Document | None,
+        source_id: str | None,
+        chunks: Sequence[Chunk],
+    ) -> tuple[Document, list[Chunk], int]:
+        """Store the new version and move provenance to it.
+
+        Return the document, the chunks to extract and the number of chunks carried over.
+        """
+        key = str(loaded.path)
+        if source_id is None:
+            source_id = current.source_id if current else self._source_for(loaded)
+        written = self._store.put_document(
+            Document(
+                source_id=source_id,
+                path=key,
+                content_hash=content_hash,
+                mtime=loaded.mtime,
+                tx_from=self._clock.now(),
+                metadata=loaded.metadata,
+            ),
+            chunks,
+        )
+        doc_id = written.document.doc_id
+        waiting = set(self._pending(key))
+        for new_id, old_id in written.carried.items():
+            for record in self._store.get_chunk_provenance(old_id, live_only=True):
+                self._store.add_provenance(
+                    record.model_copy(update={"chunk_id": new_id, "doc_id": doc_id})
+                )
+        if written.previous_doc_id is not None:
+            self._store.retire_provenance(written.previous_doc_id)
+        pending = [
+            chunk
+            for chunk in written.chunks
+            if (origin := written.carried.get(chunk.chunk_id)) is None or origin in waiting
+        ]
+        self._set_pending(key, [chunk.chunk_id for chunk in pending])
+        return written.document, pending, len(written.carried)
+
+    def _source_for(self, loaded: LoadedFile) -> str:
+        for source in self._store.list_sources():
+            if source.kind is loaded.kind and loaded.path.is_relative_to(source.root_path):
+                return source.source_id
+        source = Source(
+            root_path=str(loaded.path.parent), kind=loaded.kind, added_at=self._clock.now()
+        )
+        self._store.add_source(source)
+        return source.source_id
+
+    # --- extraction --------------------------------------------------------------
+
+    def _run_extraction(
+        self, document: Document, chunks: Sequence[Chunk | str], report: IngestReport
+    ) -> None:
+        """Run the step on each chunk (or chunk id); the ones that fail stay pending."""
+        remaining = [item if isinstance(item, str) else item.chunk_id for item in chunks]
+        for item in chunks:
+            chunk = self._store.get_chunk(item) if isinstance(item, str) else item
+            if chunk is not None:
+                try:
+                    result = self._extract(document, chunk)
+                except Exception as error:
+                    logger.debug("extraction of %s failed", chunk.chunk_id, exc_info=True)
+                    detail = f"chunk {chunk.chunk_id}: {type(error).__name__}: {error}"
+                    self._fail(report, document.path, "extract", detail)
+                    continue
+                if result is not None:
+                    add_report(report, result)
+                    for rejected in result.errors:
+                        self._log(document.path, "extract", "rejected", rejected.message)
+            remaining.remove(item if isinstance(item, str) else item.chunk_id)
+            self._set_pending(document.path, remaining)
+
+    def _pending(self, path: str) -> list[str]:
+        return json.loads(self._store.get_meta(_PENDING_KEY + path) or "[]")
+
+    def _set_pending(self, path: str, chunk_ids: Sequence[str]) -> None:
+        value = json.dumps(list(chunk_ids))
+        if value != (self._store.get_meta(_PENDING_KEY + path) or "[]"):
+            self._store.set_meta(_PENDING_KEY + path, value)
+
+    # --- claims and logging ------------------------------------------------------
+
+    def _retract_unsupported(self, cause: str) -> int:
+        claims = self._store.list_unsupported_claims()
+        for claim in claims:
+            self._store.revise_claim(
+                claim.version_id, {"status": ClaimStatus.RETRACTED, "cause": cause}
+            )
+        return len(claims)
+
+    def _log(self, path: str, event: str, status: str, detail: str) -> None:
+        self._store.log_ingest(
+            IngestLogEntry(
+                path=path,
+                event=event,
+                status=status,
+                detail=_clean(detail),
+                at=self._clock.now(),
+            )
+        )
+
+    def _fail(self, report: IngestReport, path: str, event: str, detail: str) -> None:
+        detail = _clean(detail)
+        report.errors.append(IngestError(path=path, message=detail))
+        logger.warning("%s of %r failed: %s", event, path, detail)
+        try:
+            self._log(path, event, "error", detail)
+        except Exception:
+            logger.exception("cannot write the ingest log for %r", path)
+
+
+def _key(path: str | os.PathLike[str]) -> str:
+    """The path a document is stored under. Symlinks are not followed."""
+    return os.path.abspath(Path(path))
+
+
+def _clean(detail: str) -> str:
+    """One bounded line: error text can quote untrusted file content."""
+    return "".join(c if c.isprintable() else " " for c in detail[:_MAX_DETAIL_CHARS])
+
+
+def add_report(total: IngestReport, part: IngestReport) -> None:
+    """Add the counts and errors of ``part`` to ``total``."""
+    for name in IngestReport.model_fields:
+        setattr(total, name, getattr(total, name) + getattr(part, name))

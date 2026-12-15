@@ -127,7 +127,7 @@ def probe_vram() -> int | None:
     if tool is None:
         return None
     try:
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603 - no shell; resolved nvidia-smi path, constant args
             [tool, *_VRAM_QUERY], capture_output=True, text=True, timeout=10, check=True
         )
         used = [int(line) for line in done.stdout.splitlines() if line.strip()]
