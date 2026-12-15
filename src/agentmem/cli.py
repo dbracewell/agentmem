@@ -21,8 +21,12 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
+from agentmem.eval import harness
+from agentmem.eval.datasets._common import DatasetError
+from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
+from agentmem.llm.base import LLMError
 from agentmem.logging import configure_logging
 from agentmem.models import IngestReport
 from agentmem.store.base import StoreError
@@ -79,6 +83,19 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.set_defaults(run=_ingest)
     watch = commands.add_parser("watch", help="ingest the configured sources, then follow changes")
     watch.set_defaults(run=_watch)
+    evaluate = commands.add_parser("eval", help="run a benchmark against the configured system")
+    evaluate.add_argument("benchmark", metavar="BENCH", choices=sorted(harness.BENCHMARKS))
+    evaluate.add_argument(
+        "--config", dest="eval_config", metavar="CFG", help="config file (as the global --config)"
+    )
+    evaluate.add_argument("--limit", type=int, metavar="N", help="process at most N items")
+    evaluate.add_argument(
+        "--out", metavar="DIR", help=f"output directory (default: {harness.DEFAULT_OUT}/BENCH)"
+    )
+    evaluate.add_argument(
+        "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
+    )
+    evaluate.set_defaults(run=_eval)
     garden = commands.add_parser("garden", help="run the Gardener jobs")
     garden.add_argument(
         "--job", action="append", metavar="NAME", help=f"job to run (repeatable): {_job_help()}"
@@ -158,6 +175,35 @@ def _watch(args: argparse.Namespace) -> int:
             pass
         finally:
             watcher.stop()
+    return 0
+
+
+def _eval(args: argparse.Namespace) -> int:
+    if args.limit is not None and args.limit < 0:
+        print("agentmem: error: --limit must not be negative", file=sys.stderr)
+        return 2
+    settings = load_settings(args.eval_config or args.config)
+    data = Path(args.data) if args.data else None
+    out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    try:
+        items = harness.load_items(args.benchmark, data, args.limit)
+        system = harness.create_system(settings)
+        judge = harness.create_judge(settings)
+        result = harness.run_benchmark(
+            args.benchmark, items, system, judge, settings, out, limit=args.limit
+        )
+    except (DatasetError, ErrorsDatasetError) as error:
+        hint = harness.DOWNLOAD_HINTS.get(args.benchmark)
+        _error(f"{error}. {hint}" if hint else str(error))
+        return 1
+    except (harness.EvalError, LLMError) as error:
+        _error(str(error))
+        return 1
+    summary = result.summary
+    print(
+        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed; "
+        f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
+    )
     return 0
 
 

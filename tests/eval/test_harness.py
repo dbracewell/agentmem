@@ -1,0 +1,111 @@
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from agentmem.config import Settings
+from agentmem.eval import harness
+from agentmem.eval.types import BenchInput, BenchItem, Verdict
+from agentmem.models import QueryType
+
+
+def item(n: int, *, update: bool = False) -> BenchItem:
+    return BenchItem(
+        item_id=f"q{n}",
+        inputs=(BenchInput(text=f"fact {n}", at=datetime(2025, 1, 1, tzinfo=UTC)),),
+        question=f"what is fact {n}?",
+        gold_answer=f"fact {n}",
+        query_type=QueryType.FACTUAL,
+        tests_update=update,
+    )
+
+
+class FakeSystem:
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.fail_on = fail_on
+        self.resets = 0
+        self.memory: list[str] = []
+
+    def reset(self) -> None:
+        self.resets += 1
+        self.memory = []
+
+    def ingest(self, items) -> None:
+        self.memory.extend(i.text for i in items)
+
+    def answer(self, question, as_of=None) -> str:
+        if self.fail_on and self.fail_on in question:
+            raise RuntimeError("boom")
+        return self.memory[0]
+
+
+class FakeJudge:
+    model_id = "fake-judge"
+
+    def judge(self, question, gold_answer, prediction) -> Verdict:
+        return Verdict.CORRECT if gold_answer == prediction else Verdict.INCORRECT
+
+
+def run(tmp_path, items, system=None, **kwargs):
+    return harness.run_benchmark(
+        "fake", items, system or FakeSystem(), FakeJudge(), Settings(), tmp_path / "out", **kwargs
+    )
+
+
+def test_writes_results_summary_and_manifest(tmp_path):
+    result = run(tmp_path, [item(1), item(2, update=True)])
+
+    out = tmp_path / "out"
+    lines = (out / "results" / "fake.jsonl").read_text().splitlines()
+    assert [json.loads(line)["item_id"] for line in lines] == ["q1", "q2"]
+    assert json.loads(lines[0])["verdict"] == "correct"
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary == result.summary
+    assert summary["items"] == 2
+    assert summary["judge_accuracy"] == 1.0
+    assert summary["contradiction_judged"] == 1
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["config_hash"] == Settings().config_hash()
+    assert manifest["model_ids"]["task:judge"] == "fake-judge"
+    assert {"flags", "seed", "git_sha", "benchmark"} <= manifest.keys()
+
+
+def test_each_item_starts_from_a_reset_system(tmp_path):
+    system = FakeSystem()
+    run(tmp_path, [item(1), item(2)], system)
+    assert system.resets == 2
+
+
+def test_limit_caps_the_items(tmp_path):
+    result = run(tmp_path, [item(1), item(2), item(3)], limit=2)
+    assert result.summary["items"] == 2
+    lines = (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    assert len(lines) == 2
+
+
+def test_a_failing_item_is_recorded_and_the_run_continues(tmp_path):
+    result = run(tmp_path, [item(1), item(2), item(3)], FakeSystem(fail_on="fact 2"))
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+    assert [line["error"] is None for line in lines] == [True, False, True]
+    assert lines[1]["error"] == "RuntimeError: boom"
+    assert result.summary["errors"] == 1
+    assert result.summary["answered"] == 2
+
+
+def test_negative_limit_is_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        run(tmp_path, [item(1)], limit=-1)
+
+
+def test_unknown_benchmark_is_an_error():
+    with pytest.raises(harness.EvalError):
+        harness.load_items("nope")
+
+
+def test_agentmem_system_is_not_available_yet():
+    with pytest.raises(harness.EvalError):
+        harness.create_system(Settings(eval={"system": "agentmem"}))
