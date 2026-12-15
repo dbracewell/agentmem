@@ -343,3 +343,57 @@ def test_download_failure_preserves_existing_file(tmp_path):
 def test_download_rejects_unknown_subset(tmp_path):
     with pytest.raises(ValueError, match="unknown subsets"):
         graphrag_bench.download(tmp_path, ["../x"])
+
+
+def test_drift_validates_whole_corpus_even_with_limit_and_accepts_str_path(tmp_path):
+    _write(tmp_path, [VERSION], [QUESTION, "{bad"])
+    with pytest.raises(DatasetError, match="invalid JSON") as caught:
+        list(drift.load(str(tmp_path), limit=1))
+    assert caught.value.path == tmp_path / "questions.jsonl"
+    assert caught.value.line == 2
+
+    items = list(drift.load(str(CORPUS)))
+    assert len(items) == 14
+    assert {item.query_type for item in items} >= {
+        QueryType.FACTUAL,
+        QueryType.TEMPORAL,
+        QueryType.GLOBAL,
+    }
+    for item in items:
+        if item.as_of is not None:
+            assert any(inp.at <= item.as_of for inp in item.inputs)
+            assert any(inp.at > item.as_of for inp in item.inputs)
+
+
+def test_download_nested_dir_symlink_and_file_symlink_stay_in_eval_data(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.json"
+    victim.write_text("do not overwrite", encoding="utf-8")
+
+    # A nested directory symlink below eval/data/graphrag_bench must be rejected before creating.
+    dangling_outside = tmp_path / "outside_corpus"
+    gb_dir = tmp_path / "eval" / "data" / "graphrag_bench"
+    gb_dir.mkdir(parents=True)
+    (gb_dir / "Corpus").symlink_to(dangling_outside, target_is_directory=True)
+    with pytest.raises(DatasetError, match="outside"):
+        graphrag_bench.download(tmp_path, ["medical"], client=_client(_serve_fixture))
+    assert not dangling_outside.exists()
+
+    # A file symlink at the destination is replaced atomically; the external target is untouched.
+    (gb_dir / "Corpus").unlink()
+    (gb_dir / "Corpus").mkdir()
+    dest = gb_dir / "Corpus" / "medical.json"
+    dest.symlink_to(victim)
+
+    monkeypatch.chdir(tmp_path)
+    target = graphrag_bench.download(subsets=["medical"], client=_client(_serve_fixture))
+
+    assert target.resolve() == gb_dir.resolve()
+    assert not dest.is_symlink()
+    assert victim.read_text(encoding="utf-8") == "do not overwrite"
+    assert _files(tmp_path / "eval" / "data") == {
+        "graphrag_bench/Corpus/medical.json",
+        "graphrag_bench/Questions/medical_questions.json",
+    }
+    assert len(list(graphrag_bench.load(str(target)))) == 2
