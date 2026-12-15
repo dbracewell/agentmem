@@ -15,7 +15,7 @@ from agentmem.models import (
     Provenance,
 )
 from agentmem.names import normalize_name
-from agentmem.query.retrieval import HybridRetriever, rrf_fuse
+from agentmem.query.retrieval import HybridRetriever, RetrievalResult, rrf_fuse
 from agentmem.store.duckdb_store import DuckDBStore
 
 DAY = timedelta(days=1)
@@ -393,3 +393,154 @@ def test_name_match_respects_word_boundaries_and_excludes_closed_chunks(
     assert result.entities == []
     assert result.claims == []
     assert result.snippets == []
+
+
+def test_alias_case_insensitive_with_provenance_and_retired_provenance_excluded(
+    retriever, store, add_entity, add_document, add_claim, fixed_clock
+):
+    ada = add_entity("Ada Lovelace")
+    store.add_alias(
+        EntityAlias(
+            entity_id=ada.entity_id,
+            alias="Countess",
+            norm_alias="countess",
+            added_at=fixed_clock.now(),
+        )
+    )
+    doc_live, chunk_live = add_document("live.md", "Countess works at Acme")
+    doc_old, chunk_old = add_document("old.md", "Outdated source for Acme")
+    claim = add_claim(ada, "acme", chunk=chunk_live, document=doc_live)
+    store.add_provenance(
+        Provenance(
+            claim_id=claim.claim_id,
+            chunk_id=chunk_old.chunk_id,
+            doc_id=doc_old.doc_id,
+            quote=chunk_old.text,
+            extractor_model="m",
+            added_at=fixed_clock.now(),
+        )
+    )
+    store.retire_provenance(doc_old.doc_id)
+
+    result = retriever.retrieve("What is COUNTESS's employer?")
+    (found,) = result.claims
+    assert found.subject == "Ada Lovelace"
+    assert [(p.path, p.chunk_id, p.quote) for p in found.provenance] == [
+        ("live.md", chunk_live.chunk_id, "Countess works at Acme")
+    ]
+    assert RetrievalResult.model_validate_json(result.model_dump_json()) == result
+
+
+def test_lexical_only_entity_without_embedding_and_multi_signal_beats_rank_one_single_signal(
+    retriever, store, add_entity, add_claim, fixed_clock
+):
+    # "Longer Name Only" has no embedding, so it matches ONLY by lexical name (rank #1 because
+    # its name is longer than "Nova"): RRF score = 1/61.
+    # "Nova" matches BOTH by lexical name (rank #2) and by vector (rank #1):
+    # RRF score = 1/62 + 1/61, which must outrank the single-signal rank #1 result.
+    lexical_only = store.add_entity(
+        Entity(
+            name="Longer Name Only",
+            norm_name=normalize_name("Longer Name Only"),
+            type="person",
+            embedding=None,
+            created_at=fixed_clock.now(),
+            updated_at=fixed_clock.now(),
+        )
+    )
+    both_signals = add_entity("Nova")
+    add_claim(lexical_only, "single_signal_org")
+    add_claim(both_signals, "multi_signal_org")
+
+    result = retriever.retrieve("Compare Longer Name Only and Nova", k=5)
+    assert [e.name for e in result.entities] == ["Nova", "Longer Name Only"]
+    assert [c.subject for c in result.claims] == ["Nova", "Longer Name Only"]
+    assert result.claims[0].score == pytest.approx(1 / 62 + 1 / 61)
+    assert result.claims[1].score == pytest.approx(1 / 61)
+
+
+def test_chunk_supported_by_claim_outranks_unsupported_vector_chunk(
+    retriever, add_entity, add_document, add_claim
+):
+    ada = add_entity("Ada Lovelace")
+    # First chunk matches the query verbatim (cosine 1.0, vector rank #1) but backs no claim.
+    _, unsupported_chunk = add_document("plain.md", "Ada Lovelace compiler notes")
+    # Second chunk has slightly lower cosine similarity (vector rank #2), but backs Ada's claim,
+    # so RRF combines vector rank #2 + support rank #1 (1/62 + 1/61 > 1/61).
+    supported_doc, supported_chunk = add_document(
+        "supported.md", "Ada Lovelace compiler notes extra"
+    )
+    add_claim(ada, "acme", chunk=supported_chunk, document=supported_doc)
+
+    result = retriever.retrieve("Ada Lovelace compiler notes", k=5)
+    assert [s.chunk_id for s in result.snippets[:2]] == [
+        supported_chunk.chunk_id,
+        unsupported_chunk.chunk_id,
+    ]
+    assert result.snippets[0].path == "supported.md"
+    assert result.snippets[0].score > 0
+
+
+def test_temporal_boundaries_and_retraction_visibility(
+    retriever, store, add_entity, add_claim, fixed_clock
+):
+    ada = add_entity("Ada Lovelace")
+    t0 = fixed_clock.now()
+    valid_from = t0 - 10 * DAY
+    valid_to = t0 - 2 * DAY
+    claim = add_claim(ada, "acme", valid_from=valid_from, valid_to=valid_to)
+
+    # Half-open valid interval [valid_from, valid_to): excluded before valid_from and at valid_to.
+    assert retriever.retrieve("Ada Lovelace", as_of=valid_from - timedelta(seconds=1)).claims == []
+    assert [c.object for c in retriever.retrieve("Ada Lovelace", as_of=valid_from).claims] == [
+        "acme"
+    ]
+    assert retriever.retrieve("Ada Lovelace", as_of=valid_to).claims == []
+
+    # Before the claim was recorded in transaction time, nothing was known.
+    assert (
+        retriever.retrieve(
+            "Ada Lovelace", as_of=valid_from, known_at=t0 - timedelta(seconds=1)
+        ).claims
+        == []
+    )
+
+    # After retraction at t1, the claim disappears from current/as_of now,
+    # but remains visible when querying as known at t0 + 1h.
+    fixed_clock.advance(DAY)
+    store.revise_claim(claim.version_id, {"status": ClaimStatus.RETRACTED})
+    assert retriever.retrieve("Ada Lovelace", as_of=valid_from).claims == []
+    assert [
+        c.object
+        for c in retriever.retrieve(
+            "Ada Lovelace", as_of=valid_from, known_at=t0 + timedelta(hours=1)
+        ).claims
+    ] == ["acme"]
+
+
+def test_known_at_prevents_future_provenance_from_boosting_support_score(
+    retriever, store, add_entity, add_document, add_claim, fixed_clock
+):
+    ada = add_entity("Ada Lovelace")
+    t0 = fixed_clock.now()
+    claim = add_claim(ada, "acme", valid_from=t0 - 10 * DAY)
+
+    fixed_clock.advance(DAY)
+    t1 = fixed_clock.now()
+    doc1, chunk1 = add_document("later.md", "Ada Lovelace works at acme")
+    store.add_provenance(
+        Provenance(
+            claim_id=claim.claim_id,
+            chunk_id=chunk1.chunk_id,
+            doc_id=doc1.doc_id,
+            quote=chunk1.text,
+            extractor_model="m",
+            added_at=t1,
+        )
+    )
+
+    # Known at t0 + 1h: provenance added at t1 does not exist yet, so support signal does not fire.
+    before = retriever.retrieve("Ada Lovelace works at acme", known_at=t0 + timedelta(hours=1))
+    now = retriever.retrieve("Ada Lovelace works at acme")
+    assert before.claims[0].provenance == []
+    assert now.claims[0].score > before.claims[0].score
