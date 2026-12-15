@@ -3,6 +3,7 @@
 import logging
 import os
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Self
 
@@ -15,6 +16,7 @@ from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
+from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import (
     ClaimExtractionStep,
@@ -24,7 +26,18 @@ from agentmem.ingest.pipeline import (
     no_extraction,
 )
 from agentmem.llm.routing import ModelRouter, TaskClass
-from agentmem.models import GraphStats, IngestError, IngestReport
+from agentmem.models import (
+    Claim,
+    ClaimLink,
+    ClaimView,
+    Entity,
+    GraphStats,
+    IngestError,
+    IngestReport,
+    LinkKind,
+    ProvenanceView,
+    Timeline,
+)
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
@@ -49,6 +62,7 @@ class MemoryEngine:
         self._store = store
         self._embedder = embedder
         self._router = router
+        self._predicates = PredicateRegistry.load()
         step: ExtractStep = no_extraction
         if router is None:
             logger.info("no model router: claims are not extracted")
@@ -60,7 +74,7 @@ class MemoryEngine:
                     max_retries=settings.extraction.max_retries,
                 ),
                 EntityResolver(store, embedder, settings.resolver, clock=clock),
-                PredicateRegistry.load(),
+                self._predicates,
                 clock=clock,
             )
         self._pipeline = IngestPipeline(
@@ -116,6 +130,13 @@ class MemoryEngine:
             raise FileNotFoundError(f"no such file or directory: {target}")
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
+        try:
+            return self._ingest_target(target)
+        finally:
+            if self._router is not None:
+                self._resolve_contradictions()
+
+    def _ingest_target(self, target: str) -> IngestReport:
         if not os.path.isdir(target):
             return self._pipeline.ingest_file(target)
 
@@ -157,6 +178,115 @@ class MemoryEngine:
             if document.path == target or document.path.startswith(prefix):
                 add_report(report, self._pipeline.delete_file(document.path))
         return report
+
+    def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
+        """The claims that hold now for ``subject`` (a name or alias), optionally by predicate."""
+        return [
+            self._view(c)
+            for entity in self._subjects(subject)
+            for c in self._store.query_current(
+                entity.entity_id, predicate=self._predicate(predicate)
+            )
+        ]
+
+    def as_of(
+        self,
+        subject: str,
+        t: datetime,
+        predicate: str | None = None,
+        known_at: datetime | None = None,
+    ) -> list[ClaimView]:
+        """The claims that were valid at ``t``; with ``known_at``, as believed at that time."""
+        return [
+            self._view(c)
+            for entity in self._subjects(subject)
+            for c in self._store.query_as_of(
+                entity.entity_id, t, predicate=self._predicate(predicate), known_at=known_at
+            )
+        ]
+
+    def timeline(self, subject: str, predicate: str | None = None) -> Timeline:
+        """Every version of what is known about ``subject``, with ``SUPERSEDED_BY`` links."""
+        entities = self._subjects(subject)
+        result = Timeline(subject=subject, predicate=predicate)
+        if not entities:
+            return result
+        result.canonical_name = entities[0].name
+        result.aliases = [a.alias for a in self._store.list_aliases(entities[0].entity_id)]
+        entries = [
+            entry
+            for entity in entities
+            for entry in self._store.query_timeline(
+                entity.entity_id, predicate=self._predicate(predicate)
+            )
+        ]
+        result.entries = [self._view(e.claim, e.superseded_by) for e in entries]
+        return result
+
+    def _subjects(self, subject: str) -> list[Entity]:
+        return self._store.find_entities(subject)
+
+    def _predicate(self, predicate: str | None) -> str | None:
+        return None if predicate is None else self._predicates.normalize(predicate)
+
+    def _entity_name(self, entity_id: str) -> str:
+        entity = self._store.get_canonical_entity(entity_id)
+        return entity.name if entity else entity_id
+
+    def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
+        if links is None:
+            links = [
+                link
+                for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
+                if link.from_claim_id == claim.claim_id
+            ]
+        if claim.object_entity_id is not None:
+            obj = self._entity_name(claim.object_entity_id)
+        else:
+            obj = claim.object_literal or claim.object_norm
+        provenance = []
+        for record in self._store.get_provenance(claim.claim_id, live_only=True):
+            document = self._store.get_document(record.doc_id)
+            provenance.append(
+                ProvenanceView(
+                    path=document.path if document else "",
+                    chunk_id=record.chunk_id,
+                    quote=record.quote,
+                )
+            )
+        return ClaimView(
+            claim_id=claim.claim_id,
+            version_id=claim.version_id,
+            subject_id=claim.subject_id,
+            subject=self._entity_name(claim.subject_id),
+            predicate=claim.predicate,
+            object_entity_id=claim.object_entity_id,
+            object=obj,
+            valid_from=claim.valid_from,
+            valid_from_precision=claim.valid_from_precision,
+            valid_to=claim.valid_to,
+            tx_from=claim.tx_from,
+            tx_to=claim.tx_to,
+            status=claim.status,
+            confidence=claim.confidence,
+            needs_review=claim.needs_review,
+            superseded_by=links[0].to_claim_id if links else None,
+            provenance=provenance,
+        )
+
+    def _resolve_contradictions(self) -> None:
+        """Resolve the keys of the claims written since the last resolution."""
+        try:
+            keys = self._store.list_unconsolidated_keys()
+            if keys:
+                ContradictionResolver(
+                    self._store,
+                    self._predicates,
+                    review_margin=self.settings.gardener.review_margin,
+                ).resolve(keys)
+        except Exception:
+            # The Gardener sweep picks the keys up again, as they stay unconsolidated.
+            logger.exception("inline contradiction resolution failed")
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""
