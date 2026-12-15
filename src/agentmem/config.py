@@ -13,11 +13,13 @@ untrusted (it may come with a cloned repository): it must not set ``api_key_env`
 non-loopback ``base_url`` for a model that ends up with an API key from any layer.
 """
 
+import functools
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import subprocess
 import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
@@ -37,6 +39,7 @@ from pydantic import (
     model_validator,
 )
 
+from agentmem.ids import new_id
 from agentmem.models import SourceKind, UtcDatetime
 
 DEFAULT_CONFIG_FILE = "agentmem.toml"
@@ -259,6 +262,86 @@ class RunManifest(Section):
     model_ids: dict[str, str] = Field(default_factory=dict)
     seed: int = 0
     git_sha: str | None = None
+
+
+@functools.lru_cache(maxsize=8)
+def _git_sha_in(cwd: str) -> str:
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", "rev-parse", "HEAD"],  # noqa: S607 - git is looked up on PATH
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "unknown"
+    sha = done.stdout.strip()
+    if done.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return "unknown"
+    return sha
+
+
+def git_sha() -> str:
+    """The commit of the working directory's repository, or ``unknown``; read once per directory."""
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        return "unknown"
+    return _git_sha_in(cwd)
+
+
+def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Model ids and base URL hosts (never keys) for a manifest.
+
+    ``resolved`` is the router's task class → model id map; without it the configured models of
+    each section are listed.
+    """
+    ids: dict[str, str] = {"embedding": f"{settings.embedding.provider}:{settings.embedding.model}"}
+    sections = {
+        name: getattr(settings.models, name)
+        for name in ModelsSettings.model_fields
+        if getattr(settings.models, name) is not None
+    }
+    for name, model in sections.items():
+        ids[name] = model.model
+        ids[f"{name}_host"] = httpx.URL(model.base_url).host
+    for task, model_id in (resolved or {}).items():
+        ids[f"task:{task}"] = model_id
+    return ids
+
+
+def build_manifest(
+    settings: Settings,
+    *,
+    started_at: UtcDatetime,
+    resolved_models: Mapping[str, str] | None = None,
+    run_id: str | None = None,
+) -> RunManifest:
+    """The manifest of a run with ``settings`` (no secret values)."""
+    return RunManifest(
+        run_id=run_id or new_id("run"),
+        started_at=started_at,
+        config_hash=settings.config_hash(),
+        flags=settings.ablation,
+        model_ids=model_ids(settings, resolved_models),
+        seed=settings.seed,
+        git_sha=git_sha(),
+    )
+
+
+def manifest_dict(
+    settings: Settings, resolved_models: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """The manifest fields that identify a configuration, for the eval harness."""
+    return {
+        "config_hash": settings.config_hash(),
+        "flags": settings.ablation.model_dump(mode="json"),
+        "model_ids": model_ids(settings, resolved_models),
+        "seed": settings.seed,
+        "git_sha": git_sha(),
+    }
 
 
 def load_settings(
