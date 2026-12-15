@@ -206,6 +206,61 @@ def test_timeline_has_one_entry_per_claim_and_every_status(store, add_entity, ad
     assert entries[1].superseded_by == ()
 
 
+def test_timeline_drops_links_to_claims_that_are_no_longer_current(
+    store, add_entity, add_claim, supersede
+):
+    ada = add_entity("ada")
+    old = add_claim(ada, "old", Y2020)
+    mid = add_claim(ada, "mid", Y2022)
+    latest = add_claim(ada, "latest", Y2024)
+    supersede(old, mid)
+    revised_mid = supersede(mid, latest)
+
+    # A retracted successor leaves its predecessors' links, but they no longer describe a chain.
+    store.revise_claim(revised_mid.version_id, {"status": ClaimStatus.RETRACTED})
+
+    entries = {entry.claim.object_literal: entry for entry in store.query_timeline(ada.entity_id)}
+    assert entries["old"].superseded_by == ()
+    # A retracted source shows no links either, whatever their targets.
+    assert entries["mid"].superseded_by == ()
+    assert entries["latest"].superseded_by == ()
+
+
+def test_timeline_drops_links_to_earlier_claims(store, add_entity, add_claim, fixed_clock):
+    ada = add_entity("ada")
+    late = add_claim(ada, "late", Y2024, status=ClaimStatus.SUPERSEDED)
+    early = add_claim(ada, "early", Y2020)
+    store.add_claim_link(
+        ClaimLink(
+            from_claim_id=late.claim_id,
+            to_claim_id=early.claim_id,
+            kind=LinkKind.SUPERSEDED_BY,
+            tx_from=fixed_clock.now(),
+        )
+    )
+
+    # A reorder left this link pointing backwards in valid time.
+    entries = {entry.claim.object_literal: entry for entry in store.query_timeline(ada.entity_id)}
+    assert entries["late"].superseded_by == ()
+
+
+def test_timeline_shows_no_link_for_an_active_claim(store, add_entity, add_claim, fixed_clock):
+    ada = add_entity("ada")
+    active = add_claim(ada, "active", Y2020)
+    target = add_claim(ada, "target", Y2022)
+    store.add_claim_link(
+        ClaimLink(
+            from_claim_id=active.claim_id,
+            to_claim_id=target.claim_id,
+            kind=LinkKind.SUPERSEDED_BY,
+            tx_from=fixed_clock.now(),
+        )
+    )
+
+    entries = {entry.claim.object_literal: entry for entry in store.query_timeline(ada.entity_id)}
+    assert entries["active"].superseded_by == ()
+
+
 def test_queries_cover_merged_aliases(store, add_entity, add_claim):
     ada = add_entity("ada")
     alias = add_entity("a. lovelace", canonical_id=ada.entity_id)
