@@ -119,5 +119,54 @@ def test_run_manifest_round_trip(store):
     assert store.get_run("run_1").flags.overwrite_only is True
     assert store.list_runs() == [second, first]
     assert store.list_runs(limit=1) == [second]
+    assert store.list_runs(limit=0) == []
+    with pytest.raises(ValueError, match="negative"):
+        store.list_runs(limit=-1)
     with pytest.raises(StoreError):
         store.insert_run_manifest(first)
+
+
+def test_search_communities_edge_cases(store, fixed_clock):
+    c_b = community(fixed_clock, community_id="com_b", level=0, embedding=[1.0, 0.0, 0.0])
+    c_a = community(fixed_clock, community_id="com_a", level=0, embedding=[1.0, 0.0, 0.0])
+    zero = community(fixed_clock, community_id="com_z", level=0, embedding=[0.0, 0.0, 0.0])
+    lvl1 = community(fixed_clock, community_id="com_1", level=1, embedding=[1.0, 0.0, 0.0])
+    for item in (c_b, c_a, zero, lvl1):
+        store.upsert_community(item)
+
+    hits_lvl0 = store.search_communities([1.0, 0.0, 0.0], 5, level=0)
+    assert [h.community.community_id for h in hits_lvl0] == ["com_a", "com_b"]
+    assert store.search_communities([1.0, 0.0, 0.0], 0) == []
+    with pytest.raises(ValueError, match="negative"):
+        store.search_communities([1.0, 0.0, 0.0], -1)
+    with pytest.raises(StoreError, match="finite"):
+        store.search_communities([1.0, float("nan"), 0.0], 5)
+
+
+def test_finish_run_handles_clock_skew_and_rich_json_stats(store, fixed_clock):
+    run = store.start_run("communities")
+    fixed_clock.advance(-timedelta(minutes=5))
+    stats = {"counts": [1, 2, 3], "ratio": 0.25, "ok": True, "note": None, "nested": {"k": "v"}}
+    finished = store.finish_run(run.run_id, stats)
+    assert finished.finished_at == run.started_at
+    assert finished.stats == stats
+    assert store.list_gardener_runs("communities") == [finished]
+
+
+def test_communities_gardener_runs_and_manifests_persist_across_reopen(tmp_path, fixed_clock):
+    path = tmp_path / "runs_persist.duckdb"
+    item = community(fixed_clock, level=0, member_ids=["ent_a", "ent_b"])
+    run_manifest = manifest("run_persist", 3)
+
+    with DuckDBStore(path, clock=fixed_clock, embed_model_id="m", embed_dim=3) as opened:
+        opened.upsert_community(item)
+        started = opened.start_run("merge")
+        fixed_clock.advance(timedelta(minutes=2))
+        finished = opened.finish_run(started.run_id, {"merged": 1, "ids": ["ent_a"]})
+        opened.insert_run_manifest(run_manifest)
+
+    with DuckDBStore(path, clock=fixed_clock, embed_model_id="m", embed_dim=3) as reopened:
+        assert reopened.list_communities() == [item]
+        assert [h.community for h in reopened.search_communities([1.0, 0.0, 0.0], 3)] == [item]
+        assert reopened.list_gardener_runs("merge") == [finished]
+        assert reopened.list_runs() == [run_manifest]

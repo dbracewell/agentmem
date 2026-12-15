@@ -1,12 +1,15 @@
+import inspect
+import re
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+import agentmem
 import agentmem.store.duckdb_store as duckdb_store
 from agentmem.models import Claim, Entity, MergeRecord
 from agentmem.names import normalize_name
-from agentmem.store.base import StoreError
+from agentmem.store.base import Store, StoreError
 from agentmem.store.duckdb_store import DuckDBStore
 
 
@@ -191,3 +194,95 @@ def test_overwrite_is_the_only_claim_content_update_in_the_source():
     assert "UPDATE claims SET tx_to = ? WHERE version_id = ?" in source
     start = source.index("def overwrite_claim_in_place")
     assert source.index("UPDATE claims SET {", start) > start
+
+
+def test_new_store_methods_have_docstrings_and_matching_implementations():
+    new_methods = (
+        "insert_run_manifest",
+        "list_runs",
+        "start_run",
+        "finish_run",
+        "insert_merge",
+        "get_merge",
+        "list_merges",
+        "mark_merge_undone",
+        "set_canonical",
+        "upsert_community",
+        "list_communities",
+        "search_communities",
+        "overwrite_claim_in_place",
+    )
+    missing_docs = []
+    for name in new_methods:
+        protocol_method = getattr(Store, name, None)
+        impl_method = getattr(DuckDBStore, name, None)
+        assert protocol_method is not None, f"Store.{name} is missing"
+        assert impl_method is not None, f"DuckDBStore.{name} is missing"
+        assert inspect.signature(protocol_method) == inspect.signature(impl_method), (
+            f"signature mismatch for {name}"
+        )
+        if not inspect.getdoc(protocol_method):
+            missing_docs.append(name)
+    assert missing_docs == [], f"Store methods missing docstrings: {missing_docs}"
+
+    overwrite_doc = inspect.getdoc(Store.overwrite_claim_in_place) or ""
+    assert "ablation" in overwrite_doc.lower()
+    assert "--overwrite-only" in overwrite_doc
+
+
+def test_set_canonical_noop_undo_does_not_mutate_row(store, add_entity, fixed_clock):
+    ada = add_entity("Ada")
+    fixed_clock.advance(timedelta(hours=2))
+    assert store.set_canonical(ada.entity_id, ada.entity_id) == []
+    assert store.get_entity(ada.entity_id) == ada
+
+
+def test_list_merges_limit_and_pre_undone_record(store, add_entity, fixed_clock):
+    a, b, c = add_entity("Ada"), add_entity("Bob"), add_entity("Cy")
+    active = merge_record(fixed_clock, a, b)
+    fixed_clock.advance(timedelta(minutes=1))
+    pre_undone = merge_record(fixed_clock, a, c, undone_at=fixed_clock.now())
+    store.insert_merge(active)
+    store.insert_merge(pre_undone)
+
+    assert store.list_merges(limit=0) == []
+    assert [m.merge_id for m in store.list_merges(include_undone=False)] == [active.merge_id]
+    with pytest.raises(ValueError, match="negative"):
+        store.list_merges(limit=-1)
+    with pytest.raises(StoreError):
+        store.mark_merge_undone(pre_undone.merge_id)
+
+
+def test_overwrite_claim_in_place_validation_and_object_entity(store, add_entity, fixed_clock):
+    ada, acme = add_entity("Ada"), add_entity("Acme")
+    claim = make_claim(ada, fixed_clock)
+    store.insert_claim(claim)
+
+    with pytest.raises(StoreError):
+        store.overwrite_claim_in_place(claim.version_id, {"object_entity_id": "ent_missing"})
+    with pytest.raises(ValueError):
+        store.overwrite_claim_in_place(claim.version_id, {"confidence": 1.5})
+    with pytest.raises(ValueError):
+        store.overwrite_claim_in_place(
+            claim.version_id, {"valid_to": fixed_clock.now() - timedelta(hours=1)}
+        )
+    assert store.claim_history(claim.claim_id) == [claim]
+
+    updated = store.overwrite_claim_in_place(
+        claim.version_id,
+        {"object_entity_id": acme.entity_id, "object_literal": None, "object_norm": "acme"},
+    )
+    assert updated.object_entity_id == acme.entity_id
+    assert store.claim_history(claim.claim_id) == [updated]
+
+
+def test_no_other_source_file_updates_claims_table():
+    package_root = Path(agentmem.__file__).parent
+    duckdb_path = Path(duckdb_store.__file__).resolve()
+    pattern = re.compile(r"\bupdate\s+claims\b", re.IGNORECASE)
+    for path in sorted(package_root.rglob("*.py")):
+        matches = pattern.findall(path.read_text())
+        if path.resolve() == duckdb_path:
+            assert len(matches) == 2
+        else:
+            assert matches == [], f"unexpected UPDATE claims in {path}"
