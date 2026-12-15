@@ -58,8 +58,10 @@ class _Node:
     """When the claim was first believed; revisions move ``tx_from``, this does not move."""
     dated_at: tuple
     """``first_seen`` of the claim that first stated this one's date; orders ties."""
-    object_id: str | None
-    """The canonical object entity."""
+    norms: frozenset[str]
+    """Every ``object_norm`` of this claim and of the claims folded into it."""
+    object_ids: frozenset[str]
+    """The canonical object entities of the same claims."""
 
     def with_claim(self, **changes: object) -> "_Node":
         return replace(self, claim=self.claim.model_copy(update=changes))
@@ -92,13 +94,12 @@ class ContradictionResolver:
         single = self._registry.cardinality(key.predicate) is Cardinality.SINGLE
 
         folded: list[tuple[_Node, str]] = []  # (archived node, claim_id that absorbed it)
-        chains = [nodes] if single else _group_by_object(nodes)
-        chains = [_order_and_fold(chain, folded) for chain in chains]
+        # A chain folds only neighbours in time; multi-valued objects have no sequence.
+        chain = _order_and_fold(nodes, folded, neighbours_only=single)
         links: list[tuple[str, str, LinkKind]] = []
         flagged: set[str] = set()
         if single:
-            for chain in chains:
-                self._supersede(chain, links, flagged)
+            self._supersede(chain, links, flagged)
 
         absorbed_by = {node.claim.claim_id: target for node, target in folded}
         for claim_id, target in absorbed_by.items():
@@ -110,7 +111,7 @@ class ContradictionResolver:
                 self._store.add_provenance(record.model_copy(update={"claim_id": target}))
 
         current = {claim.claim_id: claim for claim in claims}
-        for node in [*(n for chain in chains for n in chain), *(n for n, _ in folded)]:
+        for node in [*chain, *(n for n, _ in folded)]:
             changes = {
                 name: getattr(node.claim, name)
                 for name in _CHANGEABLE
@@ -166,13 +167,20 @@ class ContradictionResolver:
                 for c in supporters.get(claim.claim_id, [])
                 if _date(c) == _date(claim)
             ]
-            object_id = None
-            if claim.object_entity_id is not None:
-                entity = self._store.get_canonical_entity(claim.object_entity_id)
-                object_id = entity.entity_id if entity else claim.object_entity_id
+            stating = [claim, *supporters.get(claim.claim_id, [])]
+            norms = frozenset(c.object_norm for c in stating)
+            object_ids = frozenset(
+                self._canonical_id(c.object_entity_id)
+                for c in stating
+                if c.object_entity_id is not None
+            )
             dated_at = min(stated, default=first_seen)
-            nodes.append(_Node(claim, claim, first_seen, dated_at, object_id))
+            nodes.append(_Node(claim, claim, first_seen, dated_at, norms, object_ids))
         return sorted(nodes, key=lambda node: node.dated_at)
+
+    def _canonical_id(self, entity_id: str) -> str:
+        entity = self._store.get_canonical_entity(entity_id)
+        return entity.entity_id if entity else entity_id
 
     def _supersede(
         self, chain: list[_Node], links: list[tuple[str, str, LinkKind]], flagged: set[str]
@@ -214,21 +222,7 @@ def _tied(a: Claim, b: Claim) -> bool:
 
 
 def _same_object(a: _Node, b: _Node) -> bool:
-    return a.claim.object_norm == b.claim.object_norm or (
-        a.object_id is not None and a.object_id == b.object_id
-    )
-
-
-def _group_by_object(nodes: list[_Node]) -> list[list[_Node]]:
-    groups: list[list[_Node]] = []
-    for node in nodes:
-        for group in groups:
-            if any(_same_object(node, member) for member in group):
-                group.append(node)
-                break
-        else:
-            groups.append([node])
-    return groups
+    return not (a.norms.isdisjoint(b.norms) and a.object_ids.isdisjoint(b.object_ids))
 
 
 def _in_valid_order(nodes: list[_Node]) -> list[_Node]:
@@ -248,32 +242,38 @@ def _in_valid_order(nodes: list[_Node]) -> list[_Node]:
     return [node for _, node in sorted(placed, key=lambda item: item[0])]
 
 
-def _order_and_fold(nodes: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
+def _order_and_fold(
+    nodes: list[_Node], folded: list[tuple[_Node, str]], *, neighbours_only: bool
+) -> list[_Node]:
     """Fold until nothing more merges, so the order rests on the claims a later run will see."""
     while True:
-        chain = _fold(_in_valid_order(nodes), folded)
+        chain = _fold(_in_valid_order(nodes), folded, neighbours_only)
         if len(chain) == len(nodes):
             return chain
         nodes = chain
 
 
-def _fold(ordered: list[_Node], folded: list[tuple[_Node, str]]) -> list[_Node]:
-    """Merge neighbours that state the same object for one unbroken stretch of time."""
+def _continues(previous: _Node, node: _Node) -> bool:
+    """Whether ``node`` states the object of ``previous`` with no gap in time between them."""
+    end = previous.claim.valid_to
+    return _same_object(previous, node) and (end is None or node.claim.valid_from <= end)
+
+
+def _fold(
+    ordered: list[_Node], folded: list[tuple[_Node, str]], neighbours_only: bool
+) -> list[_Node]:
+    """Merge claims that state the same object for one unbroken stretch of time."""
     chain: list[_Node] = []
     for node in ordered:
-        previous = chain[-1] if chain else None
-        if (
-            previous is None
-            or not _same_object(previous, node)
-            or (
-                previous.claim.valid_to is not None
-                and node.claim.valid_from > previous.claim.valid_to
-            )
-        ):
+        earlier = range(len(chain))
+        if neighbours_only:
+            earlier = earlier[-1:]
+        index = next((i for i in earlier if _continues(chain[i], node)), None)
+        if index is None:
             chain.append(node)
             continue
-        kept, dropped = sorted((previous, node), key=lambda n: n.first_seen)
-        chain[-1] = _corroborate(kept, dropped)
+        kept, dropped = sorted((chain[index], node), key=lambda n: n.first_seen)
+        chain[index] = _corroborate(kept, dropped)
         folded.append(
             (
                 dropped.with_claim(
@@ -296,7 +296,13 @@ def _corroborate(node: _Node, support: _Node) -> _Node:
         (n.dated_at for n in (node, support) if _date(n.claim) == _date(start)),
         default=node.dated_at,
     )
-    return replace(node, dated_at=dated_at).with_claim(
+    merged = replace(
+        node,
+        dated_at=dated_at,
+        norms=node.norms | support.norms,
+        object_ids=node.object_ids | support.object_ids,
+    )
+    return merged.with_claim(
         valid_from=start.valid_from,
         valid_from_precision=start.valid_from_precision,
         valid_to=None if open_ended else max(claim.valid_to, other.valid_to),

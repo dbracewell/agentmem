@@ -1,5 +1,6 @@
 import random
 from datetime import UTC, datetime, timedelta
+from itertools import permutations
 
 import pytest
 
@@ -444,6 +445,54 @@ def test_older_known_date_does_not_supersede_newer_known_date_across_unknowns(
     assert historical.status is ClaimStatus.SUPERSEDED
     assert historical.valid_to is not None
     assert historical.valid_to <= Y2023
+
+
+@pytest.mark.parametrize("predicate", ["uses", "works_at"])
+@pytest.mark.parametrize("order", list(permutations(["literal", "alias", "bridge"])))
+def test_a_bridged_object_is_one_claim_in_any_order(
+    store, add_claim, run, add_entity, ada, predicate, order
+):
+    acme = add_entity("acme")
+    inc = add_entity("acme inc", canonical_id=acme.entity_id)
+    spellings = {
+        "literal": ("acme", None),
+        "alias": ("acme inc", inc.entity_id),
+        "bridge": ("acme", acme.entity_id),
+    }
+    for name in order:
+        obj, entity_id = spellings[name]
+        add_claim(obj, Y2021, predicate=predicate, object_entity_id=entity_id)
+
+    assert run(predicate).corroborated == 2
+    assert run(predicate) == ResolveReport()
+    assert len(store.find_active(ClaimKey(ada.entity_id, predicate))) == 1
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_second_run_changes_nothing_for_mixed_spellings(store, add_claim, run, add_entity, seed):
+    rng = random.Random(seed)
+    acme = add_entity("acme")
+    inc = add_entity("acme inc", canonical_id=acme.entity_id)
+    spellings = [
+        ("acme", None),
+        ("acme", acme.entity_id),
+        ("acme inc", inc.entity_id),
+        ("acme inc", None),
+        ("globex", None),
+    ]
+    predicate = rng.choice(["uses", "works_at"])
+    ids = []
+    for _ in range(8):
+        obj, entity_id = rng.choice(spellings)
+        date = rng.choice([None, Y2019, Y2021, Y2023])
+        ids.append(add_claim(obj, date, predicate=predicate, object_entity_id=entity_id))
+        if rng.random() < 0.5:
+            run(predicate)
+    run(predicate)
+    after = snapshot(store, ids)
+
+    assert run(predicate) == ResolveReport()
+    assert snapshot(store, ids) == after
 
 
 def test_older_historical_claim_sets_cause_and_as_of_timeline(store, add_claim, run, ada):
