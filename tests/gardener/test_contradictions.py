@@ -428,7 +428,7 @@ def test_second_run_changes_nothing_for_mixed_histories(store, add_claim, run, a
 
     assert run() == ResolveReport()
     assert snapshot(store, ids) == after
-    assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) <= 1
+    assert len(store.find_active(ClaimKey(ada.entity_id, "works_at"))) == 1
 
 
 def test_older_known_date_does_not_supersede_newer_known_date_across_unknowns(

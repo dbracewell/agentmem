@@ -168,6 +168,20 @@ class ContradictionResolver:
                 if _date(c) == _date(claim)
             ]
             stating = [claim, *supporters.get(claim.claim_id, [])]
+            node_claim = claim
+            if claim.status is ClaimStatus.SUPERSEDED and (claim.cause or "").startswith(
+                "contradiction:"
+            ):
+                # Closed by an earlier run: start again from the end the sources stated, since
+                # claims learned since may have given it another successor, or none.
+                ends = [c.valid_to for c in supporters[claim.claim_id]]
+                node_claim = claim.model_copy(
+                    update={
+                        "valid_to": None if None in ends else max(ends),
+                        "status": ClaimStatus.ACTIVE,
+                        "cause": None,
+                    }
+                )
             norms = frozenset(c.object_norm for c in stating)
             object_ids = frozenset(
                 self._canonical_id(c.object_entity_id)
@@ -175,7 +189,7 @@ class ContradictionResolver:
                 if c.object_entity_id is not None
             )
             dated_at = min(stated, default=first_seen)
-            nodes.append(_Node(claim, claim, first_seen, dated_at, norms, object_ids))
+            nodes.append(_Node(claim, node_claim, first_seen, dated_at, norms, object_ids))
         return sorted(nodes, key=lambda node: node.dated_at)
 
     def _canonical_id(self, entity_id: str) -> str:
@@ -190,14 +204,13 @@ class ContradictionResolver:
             old, new = chain[index].claim, chain[index + 1].claim
             boundary = max(old.valid_from, new.valid_from)
             valid_to = boundary if old.valid_to is None else min(old.valid_to, boundary)
-            changes: dict[str, object] = {}
+            # A claim that was closed by something other than this resolver keeps its cause.
             if valid_to != old.valid_to or old.status is not ClaimStatus.SUPERSEDED:
-                changes = {
-                    "valid_to": valid_to,
-                    "status": ClaimStatus.SUPERSEDED,
-                    "cause": f"contradiction:{new.claim_id}",
-                }
-            chain[index] = chain[index].with_claim(**changes)
+                chain[index] = chain[index].with_claim(
+                    valid_to=valid_to,
+                    status=ClaimStatus.SUPERSEDED,
+                    cause=f"contradiction:{new.claim_id}",
+                )
             links.append((old.claim_id, new.claim_id, LinkKind.SUPERSEDED_BY))
             # Rounded so that 0.9 and 0.8 are not "closer" than a margin of 0.1.
             gap = round(abs(old.confidence - new.confidence), 9)
