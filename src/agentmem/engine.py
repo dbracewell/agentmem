@@ -9,7 +9,7 @@ from typing import Self
 import numpy as np
 
 from agentmem.clock import Clock, SystemClock
-from agentmem.config import DEFAULT_CONFIG_FILE, Settings
+from agentmem.config import DEFAULT_CONFIG_FILE, Settings, build_manifest
 from agentmem.embed.base import Embedder
 from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
@@ -89,7 +89,19 @@ class MemoryEngine:
             embed_model_id=embedder.model_id,
             embed_dim=embedder.dim,
         )
-        return cls(settings, store, embedder, clock=clock, router=router)
+        engine = cls(settings, store, embedder, clock=clock, router=router)
+        try:
+            store.insert_run_manifest(
+                build_manifest(
+                    settings,
+                    started_at=clock.now(),
+                    resolved_models=router.model_ids() if router is not None else None,
+                )
+            )
+        except Exception:
+            store.close()
+            raise
+        return engine
 
     def ingest_path(self, path: str | os.PathLike[str]) -> IngestReport:
         """Ingest a file, or every supported file under a directory, if it changed.
