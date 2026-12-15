@@ -8,6 +8,7 @@ from pydantic import ValidationError
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]+")
 MAX_FIELD = 200
 MAX_REASON = 500
+MAX_MESSAGE = 600
 
 
 def clean(text: object, limit: int = MAX_FIELD) -> str:
@@ -17,11 +18,28 @@ def clean(text: object, limit: int = MAX_FIELD) -> str:
 
 
 class DatasetError(ValueError):
-    """A dataset file is missing or has a malformed entry."""
+    """A dataset file is missing, malformed or could not be downloaded.
+
+    Two forms: ``DatasetError(path, reason, line=, entry=)`` for a located problem, and
+    ``DatasetError(message)`` for a ready-made message (``path`` is then ``None``).
+    """
 
     def __init__(
-        self, path: Path, reason: str, *, line: int | None = None, entry: str | None = None
+        self,
+        path: Path | str | object,
+        reason: str | None = None,
+        *,
+        line: int | None = None,
+        entry: str | None = None,
     ) -> None:
+        if reason is None:
+            message = clean(path, MAX_MESSAGE)
+            self.path = None
+            self.reason = message
+            self.line = None
+            self.entry = None
+            super().__init__(message)
+            return
         reason = clean(reason, MAX_REASON)
         entry = None if entry is None else clean(entry, 80)
         self.path = path
