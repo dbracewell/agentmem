@@ -62,6 +62,14 @@ class EntityHit(NamedTuple):
     score: float
 
 
+class EntityName(NamedTuple):
+    """A normalized name or alias, with the canonical entity it stands for and that one's type."""
+
+    canonical_id: str
+    type: str
+    norm_name: str
+
+
 class Store(Protocol):
     """The only persistence API. Writes are safe to call from several threads."""
 
@@ -143,6 +151,10 @@ class Store(Protocol):
 
         Both sides are compared in normalized form. ``type`` filters the canonical entity.
         """
+        ...
+
+    def list_entity_names(self) -> list[EntityName]:
+        """Every name and alias of every entity, the oldest canonical entity first."""
         ...
 
     def add_alias(self, alias: EntityAlias) -> None:

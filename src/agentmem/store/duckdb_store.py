@@ -39,6 +39,7 @@ from agentmem.store.base import (
     DocumentWrite,
     EmbeddingMismatchError,
     EntityHit,
+    EntityName,
     StoreError,
 )
 from agentmem.store.migrate import Migration, has_table, migrate
@@ -420,6 +421,18 @@ class DuckDBStore:
             ") AND (CAST(? AS TEXT) IS NULL OR type = ?) ORDER BY created_at, entity_id",
             [norm, norm, type, type],
         )
+
+    def list_entity_names(self) -> list[EntityName]:
+        rows = self._rows(
+            "SELECT c.entity_id AS canonical_id, c.type, n.norm_name FROM ("
+            "SELECT canonical_id, norm_name FROM entities "
+            "UNION SELECT e.canonical_id, a.norm_alias FROM entity_aliases a "
+            "JOIN entities e ON e.entity_id = a.entity_id"
+            ") n JOIN entities c ON c.entity_id = n.canonical_id "
+            "ORDER BY c.created_at, c.entity_id, n.norm_name",
+            [],
+        )
+        return [EntityName(**row) for row in rows]
 
     def add_alias(self, alias: EntityAlias) -> None:
         norm = normalize_name(alias.norm_alias)
