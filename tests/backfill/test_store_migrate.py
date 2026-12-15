@@ -26,6 +26,10 @@ def test_load_migrations_rejects_bad_names_duplicates_and_empty_dirs(tmp_path):
     with pytest.raises(StoreError, match="invalid migration file name"):
         load_migrations(tmp_path)
     (tmp_path / "bad.sql").unlink()
+    (tmp_path / "0001_dup.sql").write_text("SELECT 2")
+    with pytest.raises(StoreError, match="two migrations have version 1"):
+        load_migrations(tmp_path)
+    (tmp_path / "0001_dup.sql").unlink()
     assert [m.version for m in load_migrations(tmp_path)] == [1]
 
 
