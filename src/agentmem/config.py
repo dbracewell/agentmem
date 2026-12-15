@@ -208,6 +208,12 @@ class DecaySettings(Section):
     archive_below: Fraction = 0.15
 
 
+class EvalSettings(Section):
+    """Which memory system ``agentmem eval`` benchmarks (F-13)."""
+
+    system: Literal["vector_rag", "agentmem"] = "vector_rag"
+
+
 class TieringMode(StrEnum):
     ALL_SMALL = "all-small"
     TIERED = "tiered"
@@ -233,6 +239,7 @@ class Settings(Section):
     gardener: GardenerSettings = Field(default_factory=GardenerSettings)
     decay: DecaySettings = Field(default_factory=DecaySettings)
     ablation: AblationSettings = Field(default_factory=AblationSettings)
+    eval: EvalSettings = Field(default_factory=EvalSettings)
 
     @model_validator(mode="after")
     def _cache_outside_sources(self) -> Self:
