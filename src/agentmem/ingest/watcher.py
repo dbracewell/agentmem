@@ -57,7 +57,8 @@ class SourceWatcher:
         for root, source in self._sources:
             if not os.path.isdir(root):
                 if os.path.isfile(root):
-                    self._ingest(root, report)
+                    if self._wanted_file(root, source):
+                        self._ingest(root, report)
                 else:
                     logger.warning("source %r does not exist", root)
                 continue
@@ -112,24 +113,31 @@ class SourceWatcher:
         return len(ready)
 
     def _handle(self, path: str) -> None:
+        # The state may have changed during the debounce: check everything again.
         try:
-            if os.path.islink(path):
+            source = self._match(path)
+            if source is None:
                 return
             if os.path.isdir(path):
-                for root, source in self._sources:
-                    if path == root or path.startswith(os.path.join(root, "")):
-                        for file in self._files(path, source):
-                            self._engine.ingest_path(file)
-                        return
-            elif os.path.exists(path):
-                self._engine.ingest_path(path)
+                for file in self._files(path, source):
+                    self._engine.ingest_path(file)
+            elif os.path.lexists(path):
+                if self._wanted_file(path, source):
+                    self._engine.ingest_path(path)
             else:
                 self._engine.delete_path(path)
         except Exception:
             logger.exception("handling a change to %r failed", path)
 
     def _accepts(self, path: str) -> bool:
-        """Is ``path`` inside a source, not hidden, and of a wanted kind (if it is a file)?"""
+        return self._match(path) is not None
+
+    def _match(self, path: str) -> SourceConfig | None:
+        """The source that takes ``path``: inside it, with no hidden, skipped or linked part.
+
+        An existing file must also be of a wanted kind. A path that is gone matches by location
+        alone, so that its document can be forgotten.
+        """
         for root, source in self._sources:
             prefix = os.path.join(root, "")
             if path != root and not path.startswith(prefix):
@@ -139,10 +147,18 @@ class SourceWatcher:
                 continue
             if parts and parts[-1] == DEFAULT_CONFIG_FILE:
                 continue
-            if os.path.isfile(path) and not self._wanted_file(path, source):
-                continue
-            return True
-        return False
+            if path == root:
+                # A configured directory may itself be a link; a configured file may not.
+                if os.path.isfile(path) and not self._wanted_file(path, source):
+                    continue
+            else:
+                current = root
+                if any(os.path.islink(current := os.path.join(current, p)) for p in parts):
+                    continue
+                if os.path.isfile(path) and not self._wanted_file(path, source):
+                    continue
+            return source
+        return None
 
     @staticmethod
     def _wanted_file(path: str, source: SourceConfig) -> bool:

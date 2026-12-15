@@ -195,3 +195,50 @@ def test_os_event_smoke(engine, tmp_path):
     assert paths(engine) == {str((tmp_path / "new.md").resolve())} or paths(engine) == {
         str(tmp_path / "new.md")
     }
+
+
+def test_kind_filter_is_checked_again_when_handling(engine, tmp_path):
+    secret = tmp_path / "secrets.yaml"
+    watcher, ticker = make(engine, tmp_path, kind="markdown")
+    assert watcher.notify(secret)  # gone: accepted by location, so a document could be forgotten
+    secret.write_text("key: value")  # recreated within the debounce
+    ticker.now += 2
+    watcher.process_due()
+    assert paths(engine) == set()
+
+
+def test_paths_below_a_linked_directory_are_not_ingested(engine, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("secret")
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    watcher, ticker = make(engine, root)
+
+    assert not watcher.notify(root / "dir" / "secret.md")
+    watcher.reconcile()
+    assert paths(engine) == set()
+
+    real = root / "real"
+    real.mkdir()
+    (real / "a.md").write_text("fine")
+    assert watcher.notify(real / "a.md")
+    real_a = real / "a.md"
+    real_a.unlink()
+    real.rmdir()
+    real.symlink_to(outside, target_is_directory=True)  # swapped during the debounce
+    ticker.now += 2
+    watcher.process_due()
+    assert paths(engine) == set()
+
+
+def test_single_file_source_must_be_wanted(engine, tmp_path):
+    target = tmp_path / "real.yaml"
+    target.write_text("a: 1")
+    link = tmp_path / "link.md"
+    link.symlink_to(target)
+    for path in (target, link):
+        watcher, _ = make(engine, path, kind="markdown")
+        watcher.reconcile()
+    assert paths(engine) == set()
