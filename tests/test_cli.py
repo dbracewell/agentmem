@@ -314,7 +314,7 @@ def test_verbose_flag_sets_log_level_and_keeps_stdout_clean(project, capsys):
 
 
 def test_unexpected_runtime_exception_exits_one(project, monkeypatch, capsys):
-    def boom(self, path):
+    def boom(self, path, **kwargs):
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr("agentmem.cli.MemoryEngine.ingest_path", boom)

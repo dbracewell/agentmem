@@ -118,30 +118,44 @@ class MemoryEngine:
         return engine
 
     def ingest_path(
-        self, path: str | os.PathLike[str], *, follow_symlinks: bool = True
+        self,
+        path: str | os.PathLike[str],
+        *,
+        skip: Sequence[str | os.PathLike[str]] = (),
+        follow_symlinks: bool = True,
     ) -> IngestReport:
         """Ingest a file, or every supported file under a directory, if it changed.
 
         An explicit file path that is a symlink is followed unless ``follow_symlinks`` is False
         (the watcher passes False). Directory scans never follow symlinks.
 
-        A directory scan skips hidden entries, symbolic links, dependency caches and
-        ``agentmem.toml`` (it may hold API keys). Failures of single files are in the report's
-        ``errors``. Raise ``FileNotFoundError`` if ``path`` does not exist, and
-        ``EmbedderError`` if the embedding model cannot be loaded.
+        A directory scan skips hidden entries, symbolic links, dependency caches,
+        ``agentmem.toml`` and the files in ``skip`` such as a custom config file (it may hold
+        API keys). Failures of single files are in the report's ``errors``. Raise
+        ``FileNotFoundError`` if ``path`` does not exist, ``ValueError`` if a ``~user`` in it
+        is unknown, and ``EmbedderError`` if the embedding model cannot be loaded.
         """
         target = _absolute(path)
+        skipped = set()
+        for item in skip:
+            try:
+                skipped.add(os.path.realpath(_absolute(item)))
+            except ValueError:
+                continue
         if not os.path.exists(target):
             raise FileNotFoundError(f"no such file or directory: {target}")
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
-            return self._ingest_target(target, follow_symlinks)
+            return self._ingest_target(target, follow_symlinks, skipped)
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
 
-    def _ingest_target(self, target: str, follow_symlinks: bool = True) -> IngestReport:
+    def _ingest_target(
+        self, target: str, follow_symlinks: bool = True, skipped: set[str] | None = None
+    ) -> IngestReport:
+        skipped = skipped or set()
         if not os.path.isdir(target):
             return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
@@ -165,6 +179,8 @@ class MemoryEngine:
             for name in sorted(names):
                 file = Path(folder, name)
                 if name.startswith(".") or name == DEFAULT_CONFIG_FILE or detect_kind(file) is None:
+                    continue
+                if skipped and os.path.realpath(file) in skipped:
                     continue
                 if file.is_symlink():
                     # It could point anywhere, for example at a private key.
@@ -328,4 +344,8 @@ class _LazyEmbedder:
 
 
 def _absolute(path: str | os.PathLike[str]) -> str:
-    return os.path.abspath(Path(path).expanduser())
+    """Make ``path`` absolute. Raise ``ValueError`` if a ``~user`` cannot be expanded."""
+    try:
+        return os.path.abspath(Path(path).expanduser())
+    except RuntimeError as error:
+        raise ValueError(f"cannot expand the home directory in {str(path)!r}") from error
