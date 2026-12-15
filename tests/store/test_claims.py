@@ -17,7 +17,7 @@ from agentmem.models import (
     TimePrecision,
 )
 from agentmem.names import normalize_name
-from agentmem.store.base import ClaimKey, StoreError
+from agentmem.store.base import ClaimKey, EntityName, StoreError
 from agentmem.store.duckdb_store import DuckDBStore
 
 HOUR = timedelta(hours=1)
@@ -841,3 +841,47 @@ def test_sql_injection_payloads_on_entities_claims_provenance_and_links(
     assert store.find_active(ClaimKey(ent.entity_id, payload)) == [claim]
     assert store.list_claims(ent.entity_id, predicate=payload) == [claim]
     assert store.get_provenance(claim.claim_id) == [prov]
+
+
+def test_list_entity_names_maps_members_and_aliases_to_canonical_oldest_first(
+    store, fixed_clock, add_entity
+):
+    assert store.list_entity_names() == []
+
+    ada = add_entity("Ada Lovelace", type="person")
+    fixed_clock.advance(HOUR)
+    countess = add_entity("Countess", type="legacy_type", canonical_id=ada.entity_id)
+    bob = add_entity("Bob", type="person")
+    store.add_alias(
+        EntityAlias(
+            entity_id=ada.entity_id,
+            alias="A. Lovelace",
+            norm_alias="A. Lovelace",
+            added_at=fixed_clock.now(),
+        )
+    )
+    store.add_alias(
+        EntityAlias(
+            entity_id=countess.entity_id,
+            alias="Augusta King",
+            norm_alias="Augusta King",
+            added_at=fixed_clock.now(),
+        )
+    )
+    # Duplicate normalized name across alias and member should appear only once.
+    store.add_alias(
+        EntityAlias(
+            entity_id=ada.entity_id,
+            alias="COUNTESS",
+            norm_alias="countess",
+            added_at=fixed_clock.now(),
+        )
+    )
+
+    assert store.list_entity_names() == [
+        EntityName(ada.entity_id, "person", "a. lovelace"),
+        EntityName(ada.entity_id, "person", "ada lovelace"),
+        EntityName(ada.entity_id, "person", "augusta king"),
+        EntityName(ada.entity_id, "person", "countess"),
+        EntityName(bob.entity_id, "person", "bob"),
+    ]
