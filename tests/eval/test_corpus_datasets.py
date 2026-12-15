@@ -114,6 +114,38 @@ def test_drift_missing_file(tmp_path):
     with pytest.raises(DatasetError, match="sources.jsonl: cannot read"):
         list(drift.load(tmp_path))
 
+    (tmp_path / "sources.jsonl").write_text(json.dumps(VERSION) + "\n", encoding="utf-8")
+    with pytest.raises(DatasetError, match="questions.jsonl: cannot read"):
+        list(drift.load(tmp_path))
+
+
+def test_drift_rejects_invalid_utf8(tmp_path):
+    (tmp_path / "sources.jsonl").write_bytes(b"\xff\xfe")
+    (tmp_path / "questions.jsonl").write_text(json.dumps(QUESTION) + "\n", encoding="utf-8")
+
+    with pytest.raises(DatasetError, match="sources.jsonl: not valid UTF-8") as caught:
+        list(drift.load(tmp_path))
+
+    assert caught.value.path == tmp_path / "sources.jsonl"
+
+
+def test_drift_allows_same_timestamp_for_different_sources_and_normalizes_offsets(tmp_path):
+    other = VERSION | {"id": "v2", "source": "b.md", "at": "2025-01-01T02:00:00+02:00", "text": "b"}
+    _write(tmp_path, [VERSION, other], [QUESTION])
+
+    (item,) = drift.load(tmp_path)
+
+    assert [inp.source for inp in item.inputs] == ["a.md", "b.md"]
+    assert item.inputs[0].at == item.inputs[1].at == datetime(2025, 1, 1, tzinfo=UTC)
+
+    same_source_same_instant = VERSION | {"id": "v2", "at": "2025-01-01T02:00:00+02:00"}
+    _write(tmp_path, [VERSION, same_source_same_instant], [QUESTION])
+    with pytest.raises(DatasetError, match="same time") as caught:
+        list(drift.load(tmp_path))
+    assert caught.value.path == tmp_path / "sources.jsonl"
+    assert caught.value.line == 2
+    assert caught.value.entry == "v2"
+
 
 # --- GraphRAG-Bench ---------------------------------------------------------
 
@@ -177,6 +209,58 @@ def test_graphrag_bench_reports_bad_files(tmp_path):
     corpus.write_text("[\n{,", encoding="utf-8")
     with pytest.raises(DatasetError, match="medical.json:2: invalid JSON"):
         list(graphrag_bench.load(directory))
+    corpus.unlink()
+    with pytest.raises(DatasetError, match="medical.json: cannot read"):
+        list(graphrag_bench.load(directory))
+
+
+def test_graphrag_bench_reports_more_malformed_entries(tmp_path):
+    directory = shutil.copytree(FIXTURE, tmp_path / "dup_corpus")
+    novel_corpus = directory / "Corpus" / "novel.json"
+    novel_corpus.write_text(
+        json.dumps(
+            [
+                {"corpus_name": "Novel-1", "context": "first"},
+                {"corpus_name": "Novel-1", "context": "second"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(DatasetError, match=r"novel.json \(entry Novel-1\): duplicate corpus_name"):
+        list(graphrag_bench.load(directory))
+
+    directory = shutil.copytree(FIXTURE, tmp_path / "not_array")
+    medical_q = directory / "Questions" / "medical_questions.json"
+    medical_q.write_text("{}", encoding="utf-8")
+    with pytest.raises(DatasetError, match="medical_questions.json: expected a JSON array"):
+        list(graphrag_bench.load(directory))
+
+    directory = shutil.copytree(FIXTURE, tmp_path / "missing_id")
+    medical_q = directory / "Questions" / "medical_questions.json"
+    medical_q.write_text(json.dumps([{"source": "Medical"}]), encoding="utf-8")
+    with pytest.raises(DatasetError, match=r"medical_questions.json \(entry #0\): id") as caught:
+        list(graphrag_bench.load(directory))
+    assert caught.value.path == medical_q
+    assert caught.value.entry == "#0"
+
+    directory = shutil.copytree(FIXTURE, tmp_path / "cross_subset_dup")
+    novel_q = directory / "Questions" / "novel_questions.json"
+    entries = json.loads(novel_q.read_text(encoding="utf-8"))
+    entries[0]["id"] = "Medical-1"
+    novel_q.write_text(json.dumps(entries), encoding="utf-8")
+    with pytest.raises(DatasetError, match=r"novel_questions.json \(entry Medical-1\): duplicate"):
+        list(graphrag_bench.load(directory))
+
+
+def test_graphrag_bench_maps_creative_generation_to_global(tmp_path):
+    directory = shutil.copytree(FIXTURE, tmp_path / "creative")
+    novel_q = directory / "Questions" / "novel_questions.json"
+    entries = json.loads(novel_q.read_text(encoding="utf-8"))
+    entries[0]["question_type"] = "Creative Generation"
+    novel_q.write_text(json.dumps(entries), encoding="utf-8")
+
+    items = list(graphrag_bench.load(directory))
+    assert items[-1].query_type == QueryType.GLOBAL
 
 
 def _client(handler) -> httpx.Client:
@@ -228,7 +312,32 @@ def test_download_refuses_a_symlink_out_of_eval_data(tmp_path):
     with pytest.raises(DatasetError, match="outside"):
         graphrag_bench.download(tmp_path, client=_client(_serve_fixture))
 
-    assert _files(outside) == set()
+    assert list(outside.iterdir()) == []
+
+
+def test_download_refuses_a_dangling_symlink_out_of_eval_data(tmp_path):
+    outside = tmp_path / "outside_missing"
+    data = tmp_path / "eval" / "data"
+    data.mkdir(parents=True)
+    (data / "graphrag_bench").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(DatasetError, match="outside"):
+        graphrag_bench.download(tmp_path, ["medical"], client=_client(_serve_fixture))
+
+    assert not outside.exists()
+
+
+def test_download_failure_preserves_existing_file(tmp_path):
+    target = graphrag_bench.download(tmp_path, ["medical"], client=_client(_serve_fixture))
+    corpus_file = target / "Corpus" / "medical.json"
+    before = corpus_file.read_bytes()
+
+    with pytest.raises(DatasetError, match="download failed"):
+        graphrag_bench.download(
+            tmp_path, ["medical"], client=_client(lambda request: httpx.Response(500))
+        )
+
+    assert corpus_file.read_bytes() == before
 
 
 def test_download_rejects_unknown_subset(tmp_path):
