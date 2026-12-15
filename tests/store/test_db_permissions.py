@@ -36,6 +36,15 @@ def test_existing_directory_and_file_keep_permissions(tmp_path: Path) -> None:
 
 
 @posix_only
+def test_deeply_nested_new_database_directory_is_owner_only(tmp_path: Path) -> None:
+    tmp_path.chmod(0o755)
+    path = tmp_path / ".agentmem" / "nested" / "mem.duckdb"
+    DuckDBStore(str(path)).close()
+    assert _mode(path.parent) == 0o700
+    assert _mode(path) == 0o600
+
+
+@posix_only
 def test_new_file_in_existing_directory_is_owner_only(tmp_path: Path) -> None:
     tmp_path.chmod(0o755)
     path = tmp_path / "mem.duckdb"
