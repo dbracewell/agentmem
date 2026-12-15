@@ -17,6 +17,7 @@ from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
 from agentmem.gardener.contradictions import ContradictionResolver
+from agentmem.gardener.jobs import JobContext, run_jobs
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import (
     ClaimExtractionStep,
@@ -32,6 +33,7 @@ from agentmem.models import (
     ClaimStatus,
     ClaimView,
     Entity,
+    GardenerReport,
     GraphStats,
     IngestError,
     IngestReport,
@@ -329,6 +331,13 @@ class MemoryEngine:
         except Exception:
             # The Gardener sweep picks the keys up again, as they stay unconsolidated.
             logger.exception("inline contradiction resolution failed")
+
+    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
+        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
+
+        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
+        """
+        return run_jobs(JobContext(self._store, self.settings, self._predicates), jobs)
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""
