@@ -15,6 +15,7 @@ from typing import Any
 
 from agentmem.config import Settings
 from agentmem.extract.predicates import PredicateRegistry
+from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.models import GardenerReport, GardenerRun
 from agentmem.store.base import ClaimKey, Store
@@ -22,6 +23,7 @@ from agentmem.store.base import ClaimKey, Store
 logger = logging.getLogger(__name__)
 
 CONTRADICTION_SWEEP = "contradiction_sweep"
+DEDUP = "dedup"
 
 
 @dataclass
@@ -99,6 +101,53 @@ register(
         CONTRADICTION_SWEEP,
         contradiction_sweep,
         "resolve contradictions among claims that are not consolidated yet",
+    )
+)
+
+
+def dedup_job(ctx: JobContext) -> dict[str, Any]:
+    """Merge canonical entities of one type with near-identical names and close embeddings."""
+    gardener = ctx.settings.gardener
+    candidates = dedup.find_candidates(
+        ctx.store,
+        threshold=gardener.dedup_threshold,
+        lexical_threshold=gardener.dedup_lexical_threshold,
+        stop=ctx.stop,
+    )
+    stats = {"candidates": len(candidates), "merges": 0, "entities_merged": 0, "skipped": 0}
+    for count, cand in enumerate(candidates, 1):
+        if ctx.stop.is_set():
+            break
+        winner = ctx.store.get_entity(cand.winner)
+        loser = ctx.store.get_entity(cand.loser)
+        if winner is None or loser is None or winner.merged_into or loser.merged_into:
+            stats["skipped"] += 1  # one of them was merged earlier in this run
+            continue
+        reason = f"dedup: cosine {cand.score:.3f}, name similarity {cand.lexical:.2f}"
+        try:
+            record = dedup.merge(
+                ctx.store,
+                cand.winner,
+                [cand.loser],
+                reason,
+                cand.score,
+                registry=ctx.predicates,
+            )
+        except dedup.MergeError:
+            stats["skipped"] += 1
+            continue
+        stats["merges"] += 1
+        stats["entities_merged"] += len(record.loser_ids)
+        if count % ctx.batch_size == 0:
+            ctx.yield_between_batches()
+    return stats
+
+
+register(
+    Job(
+        DEDUP,
+        dedup_job,
+        "merge duplicate entities (same type, close embedding and name)",
     )
 )
 

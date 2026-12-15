@@ -16,6 +16,7 @@ from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
+from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.gardener.jobs import JobContext, run_jobs
 from agentmem.ingest.loaders import detect_kind
@@ -38,6 +39,7 @@ from agentmem.models import (
     IngestError,
     IngestReport,
     LinkKind,
+    MergeRecord,
     ProvenanceView,
     Timeline,
 )
@@ -338,6 +340,14 @@ class MemoryEngine:
         Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
         """
         return run_jobs(JobContext(self._store, self.settings, self._predicates), jobs)
+
+    def list_merges(self) -> list[MergeRecord]:
+        """The merge audit log, newest first, undone merges included."""
+        return self._store.list_merges()
+
+    def undo_merge(self, merge_id: str) -> MergeRecord:
+        """Undo a merge. Raise ``MergeError`` for an unknown or already undone merge."""
+        return dedup.undo(self._store, merge_id, registry=self._predicates)
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""
