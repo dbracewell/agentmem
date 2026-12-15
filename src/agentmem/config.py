@@ -64,7 +64,7 @@ def _check_base_url(value: str) -> str:
             # The parser the client sends with, so both agree on what the host is.
             url = httpx.URL(value)
             valid = url.scheme in ("http", "https") and bool(url.host)
-            valid = valid and (url.port or 0) <= 65535
+            valid = valid and (url.port is None or 1 <= url.port <= 65535)
             userinfo = url.userinfo
         except (httpx.InvalidURL, ValueError):
             valid = False
@@ -270,15 +270,21 @@ def _check_implicit_file(
     ``above`` holds the layers over the file, and ``settings`` the validated result.
     """
     problems = []
-    for name, table in file_data.get("models", {}).items():
-        model: ModelSettings = getattr(settings.models, name)
+    # Validation only saw the merged data: a higher layer may have replaced or nulled any
+    # table, so the file's own values need not have the expected types.
+    for name, table in _table(file_data, "models").items():
+        if not isinstance(table, Mapping):
+            continue
         if "api_key_env" in table:
             problems.append(f"  models.{name}.api_key_env is set")
-        replaced = "base_url" in above.get("models", {}).get(name, {})
+        model: ModelSettings | None = getattr(settings.models, name, None)
+        replaced = "base_url" in _table(_table(above, "models"), name)
+        if model is None or "base_url" not in table or replaced:
+            continue
         has_key = model.api_key_env is not None or (
             model.api_key is not None and bool(model.api_key.get_secret_value().strip())
         )
-        if "base_url" in table and not replaced and has_key and not _is_loopback(model.base_url):
+        if has_key and not _is_loopback(model.base_url):
             problems.append(f"  models.{name}.base_url is not loopback but an API key is set")
     if problems:
         raise ConfigError(
@@ -286,6 +292,12 @@ def _check_implicit_file(
             "trusted:\n" + "\n".join(problems) + "\n"
             f"If you trust this file, pass --config {DEFAULT_CONFIG_FILE}"
         )
+
+
+def _table(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """``data[key]`` if it is a table, else an empty one."""
+    value = data.get(key)
+    return value if isinstance(value, Mapping) else {}
 
 
 def _is_loopback(base_url: str) -> bool:
