@@ -444,3 +444,128 @@ def test_older_known_date_does_not_supersede_newer_known_date_across_unknowns(
     assert historical.status is ClaimStatus.SUPERSEDED
     assert historical.valid_to is not None
     assert historical.valid_to <= Y2023
+
+
+def test_older_historical_claim_sets_cause_and_as_of_timeline(store, add_claim, run, ada):
+    current = add_claim("globex", Y2021)
+    run()
+    older = add_claim("acme", Y2019)
+
+    assert run() == ResolveReport(superseded=1)
+
+    historical = store.get_claim(older)
+    assert historical.cause == f"contradiction:{current}"
+    assert [
+        c.claim_id for c in store.query_as_of(ada.entity_id, datetime(2020, 1, 1, tzinfo=UTC))
+    ] == [older]
+    assert [c.claim_id for c in store.query_as_of(ada.entity_id, Y2021)] == [current]
+    timeline = store.query_timeline(ada.entity_id, predicate="works_at")
+    assert [
+        (e.claim.claim_id, [link.to_claim_id for link in e.superseded_by]) for e in timeline
+    ] == [
+        (older, [current]),
+        (current, []),
+    ]
+
+
+def test_unknown_dates_with_older_mtime_still_flag_needs_review(store, add_claim, run, fixed_clock):
+    old = add_claim("acme", confidence=0.6)
+    new = add_claim("globex", confidence=0.65)
+    fixed_clock.advance(timedelta(hours=1))
+    store.revise_claim(store.get_claim(new).version_id, {"valid_from": Y2019})
+
+    assert run() == ResolveReport(superseded=1, flagged=2)
+
+    closed = store.get_claim(old)
+    winner = store.get_claim(new)
+    assert closed.status is ClaimStatus.SUPERSEDED
+    assert closed.valid_to == closed.valid_from
+    assert winner.status is ClaimStatus.ACTIVE
+    assert closed.needs_review is True
+    assert winner.needs_review is True
+
+
+def test_distinct_known_dates_do_not_flag_needs_review_for_equal_confidence(store, add_claim, run):
+    old = add_claim("acme", Y2019, confidence=0.6)
+    new = add_claim("globex", Y2021, confidence=0.6)
+
+    assert run() == ResolveReport(superseded=1, flagged=0)
+    assert store.get_claim(old).needs_review is False
+    assert store.get_claim(new).needs_review is False
+
+
+def test_predicate_synonym_resolves_as_single_valued(store, add_claim, run):
+    old = add_claim("acme", Y2019, predicate="works_for")
+    new = add_claim("globex", Y2021, predicate="works_for")
+
+    assert run("works_for") == ResolveReport(superseded=1)
+    assert store.get_claim(old).status is ClaimStatus.SUPERSEDED
+    assert store.get_claim(new).status is ClaimStatus.ACTIVE
+
+
+def test_second_run_is_idempotent_for_multi_valued_bridged_objects(
+    store, add_entity, fixed_clock, ada
+):
+    """Multi-valued claims bridged by object_norm and canonical object_id resolve in one run."""
+    acme = add_entity("acme")
+    acme_inc = add_entity("acme inc", canonical_id=acme.entity_id)
+
+    def insert_at(obj, valid_from, tx_from, *, object_entity_id=None):
+        claim = Claim(
+            subject_id=ada.entity_id,
+            predicate="uses",
+            object_literal=obj,
+            object_entity_id=object_entity_id,
+            object_norm=obj,
+            valid_from=valid_from,
+            valid_from_precision=TimePrecision.DAY,
+            tx_from=tx_from,
+            confidence=0.6,
+        )
+        doc = Document(
+            source_id="src", path=claim.claim_id, content_hash=obj, mtime=tx_from, tx_from=tx_from
+        )
+        chunk = Chunk(ord=0, text=obj, text_hash=obj, start_offset=0, end_offset=len(obj))
+        stored_chunk = store.put_document(doc, [chunk]).chunks[0]
+        store.insert_claim(
+            claim,
+            [
+                Provenance(
+                    claim_id=claim.claim_id,
+                    chunk_id=stored_chunk.chunk_id,
+                    doc_id=stored_chunk.doc_id,
+                    extractor_model="fake",
+                    added_at=tx_from,
+                )
+            ],
+        )
+        return claim.claim_id
+
+    base = fixed_clock.now()
+    t1, t2, t3, t4 = (base + timedelta(hours=h) for h in (1, 2, 3, 4))
+    key = ClaimKey(ada.entity_id, "uses")
+    resolver = ContradictionResolver(store, PredicateRegistry.load())
+
+    # Canonical-entity claim corroborates an earlier date at t4, so its dated_at becomes t4
+    # while its first_seen remains t1.
+    canonical = insert_at("acme", Y2023, t1, object_entity_id=acme.entity_id)
+    earlier = insert_at(
+        "acme", datetime(2018, 1, 1, tzinfo=UTC), t4, object_entity_id=acme.entity_id
+    )
+    fixed_clock.set(base + timedelta(hours=5))
+    resolver.resolve([key])
+
+    # Two claims from an earlier tx window (e.g. brought in by a subject entity merge):
+    # one matches ``canonical`` by object_norm, the other by canonical object_entity_id.
+    literal = insert_at("acme", Y2019, t2)
+    alias = insert_at("acme inc", Y2021, t3, object_entity_id=acme_inc.entity_id)
+    ids = [canonical, earlier, literal, alias]
+
+    fixed_clock.advance(timedelta(hours=1))
+    resolver.resolve([key])
+    after = snapshot(store, ids)
+
+    fixed_clock.advance(timedelta(hours=1))
+    assert resolver.resolve([key]) == ResolveReport()
+    assert snapshot(store, ids) == after
+    assert [c.claim_id for c in store.find_active(key)] == [canonical]
