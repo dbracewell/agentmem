@@ -167,7 +167,7 @@ def find_candidates(
             lexical = _lexical(entity.name, other.name)
             if lexical < lexical_threshold:
                 continue
-            first, second = sorted((entity, other), key=lambda e: order.get(e.entity_id, 0))
+            first, second = sorted((entity, other), key=lambda e: (e.created_at, e.entity_id))
             found[pair] = Candidate(first.entity_id, second.entity_id, float(hit.score), lexical)
     return sorted(found.values(), key=lambda c: (-c.score, c.winner, c.loser))
 

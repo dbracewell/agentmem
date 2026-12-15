@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 
 from agentmem.config import Settings
@@ -22,6 +24,7 @@ def store(fixed_clock):
 @pytest.fixture
 def add_entity(store, fixed_clock):
     def add(name, type="person"):
+        fixed_clock.advance(timedelta(seconds=1))
         now = fixed_clock.now()
         vec = [float(x) for x in EMBEDDER.embed([name])[0]]
         return store.add_entity(
