@@ -13,18 +13,21 @@ from pathlib import Path
 
 import httpx
 
-from agentmem.eval.datasets.errors import clean
+from agentmem.eval.datasets.errors import DatasetError, clean
+
+__all__ = [
+    "DATA_DIR",
+    "DatasetError",
+    "check_limit",
+    "describe",
+    "download_file",
+    "parse_time",
+    "read_records",
+]
 
 DATA_DIR = Path("eval") / "data"
 _MAX_DETAIL = 200
 _NETWORK_HINT = "check the network connection and try again, or download the file by hand"
-
-
-class DatasetError(Exception):
-    """A benchmark file is missing or unreadable, or could not be downloaded."""
-
-    def __init__(self, message: object) -> None:
-        super().__init__(clean(message, 600))
 
 
 def describe(error: Exception) -> str:
