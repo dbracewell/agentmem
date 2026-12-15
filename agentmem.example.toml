@@ -1,5 +1,12 @@
 # AgentMem example configuration. Copy to ./agentmem.toml and edit.
 # Every value shown is the default, except `sources` (empty by default).
+#
+# Trust: an ./agentmem.toml found in the working directory, without being named with --config, may
+# have come with a cloned repository. It must not set api_key_env, and it must not set a non-loopback
+# base_url for a model that has an API key (from this file or the environment). If you trust the
+# file, run `agentmem --config agentmem.toml ...`.
+# A base_url must be http or https, with a host and without credentials.
+#
 # Any key can also be set from the environment, e.g. AGENTMEM_RESOLVER__LEXICAL_THRESHOLD=0.9
 
 db_path = ".agentmem/memory.duckdb"
@@ -37,6 +44,7 @@ base_url = "http://localhost:8080/v1"
 model = "qwen2.5-7b-instruct"
 
 # The large model, needed only when ablation.tiering_mode is "tiered" or "frontier-only".
+# The table must name its `model`.
 # [models.frontier]
 # base_url = "http://localhost:8081/v1"
 # model = "qwen2.5-32b-instruct"

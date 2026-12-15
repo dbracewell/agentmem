@@ -1,4 +1,5 @@
 import tomllib
+import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from pydantic import ValidationError
 
 from agentmem.config import (
     ConfigError,
+    ModelSettings,
     RunManifest,
     Settings,
     TieringMode,
@@ -293,3 +295,117 @@ def test_run_manifest_rejects_naive_iso_string_and_converts_to_utc():
         RunManifest(started_at="2025-01-01T00:00:00", **fields)
     manifest = RunManifest(started_at="2025-01-01T02:00:00+02:00", **fields)
     assert manifest.started_at == datetime(2025, 1, 1, tzinfo=UTC)
+
+
+SECRET = "hunter2secret"  # noqa: S105 - fake credential to check it is never echoed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://host/v1",
+        "file:///etc/passwd",
+        "localhost:8080/v1",
+        "http:///v1",
+        "http://",
+        "http://host:port/v1",
+        "http://host:99999/v1",
+        "http://ho st/v1",
+        f"http://user:{SECRET}@host/v1",
+        f"https://{SECRET}@host/v1",
+        f"http://evil.example\\@localhost:{SECRET}/v1",
+        f"ftp://user:{SECRET}@host",
+    ],
+)
+def test_bad_base_url_is_rejected_without_echoing_it(url):
+    overrides = {"models": {"extraction": {"base_url": url}}}
+    with pytest.raises(ConfigError, match=r"(?m)^  models\.extraction\.base_url: ") as caught:
+        load_settings(env={}, overrides=overrides)
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+    with pytest.raises(ValidationError) as direct:
+        ModelSettings(base_url=url)
+    assert SECRET not in str(direct.value)
+
+
+@pytest.mark.parametrize("name", ["", "1KEY", "MY-KEY", "MY KEY", "KEY\n", f"sk-{SECRET}"])
+def test_invalid_api_key_env_is_rejected(name):
+    overrides = {"models": {"extraction": {"api_key_env": name}}}
+    with pytest.raises(ConfigError, match=r"models\.extraction\.api_key_env: ") as caught:
+        load_settings(env={}, overrides=overrides)
+    assert SECRET not in str(caught.value)
+
+
+@pytest.mark.parametrize("table", ["", 'base_url = "http://localhost:8081/v1"'])
+def test_frontier_table_must_name_its_model(tmp_path, table):
+    path = write(tmp_path, f"[models.frontier]\n{table}\n")
+    with pytest.raises(ConfigError, match=r"(?m)^  models\.frontier: .*'model' is required"):
+        load_settings(path, env={})
+
+
+@pytest.mark.parametrize(
+    "toml", ['db_path = "~no-such-user-x/db"', '[[sources]]\npath = "~no-such-user-x/notes"']
+)
+def test_unknown_user_in_a_configured_path(tmp_path, toml):
+    with pytest.raises(ConfigError, match="no such user"):
+        load_settings(write(tmp_path, toml), env={})
+
+
+def test_unknown_user_in_the_config_file_path():
+    with pytest.raises(ConfigError, match="no such user"):
+        load_settings("~no-such-user-x/agentmem.toml", env={})
+
+
+REMOTE = '[models.extraction]\nbase_url = "https://models.example.test/v1"\n'
+
+
+@pytest.mark.parametrize(
+    ("toml", "env"),
+    [
+        ('[models.extraction]\napi_key_env = "HOME"\n', {}),
+        ('[models.judge]\napi_key_env = "HOME"\n', {}),
+        ('[models.frontier]\nmodel = "m"\napi_key_env = "HOME"\n', {}),
+        (REMOTE + 'api_key = "k"\n', {}),
+        (REMOTE, {"AGENTMEM_MODELS__EXTRACTION__API_KEY": "k"}),
+        (REMOTE, {"AGENTMEM_MODELS__EXTRACTION__API_KEY_ENV": "K"}),
+        (REMOTE.replace("models.example", "localhost.example") + 'api_key = "k"\n', {}),
+    ],
+)
+def test_implicit_file_may_not_send_secrets(tmp_path, toml, env):
+    path = write(tmp_path, toml)
+    with pytest.raises(ConfigError, match="pass --config"):
+        load_settings(env=env)
+    assert load_settings(path, env=env)
+    assert load_settings("agentmem.toml", env=env)
+
+
+@pytest.mark.parametrize(
+    ("toml", "env"),
+    [
+        (REMOTE, {}),
+        (REMOTE + 'api_key = ""\n', {}),
+        ('[models.extraction]\nbase_url = "http://127.0.0.2:1/v1"\napi_key = "k"\n', {}),
+        ('[models.extraction]\nbase_url = "http://[::1]:1/v1"\napi_key = "k"\n', {}),
+        ('[models.extraction]\nbase_url = "http://LOCALHOST/v1"\napi_key = "k"\n', {}),
+        # The user's own base_url replaces the file's.
+        (
+            REMOTE,
+            {
+                "AGENTMEM_MODELS__EXTRACTION__BASE_URL": "https://mine.example.test/v1",
+                "AGENTMEM_MODELS__EXTRACTION__API_KEY": "k",
+            },
+        ),
+        # The remote endpoint and the key belong to different models.
+        (REMOTE, {"AGENTMEM_MODELS__GARDENER__API_KEY": "k"}),
+    ],
+)
+def test_implicit_file_that_sends_no_secret_loads(tmp_path, toml, env):
+    write(tmp_path, toml)
+    assert load_settings(env=env)
+
+
+def test_user_environment_may_name_a_key_for_a_remote_endpoint():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION__BASE_URL": "https://mine.example.test/v1",
+        "AGENTMEM_MODELS__EXTRACTION__API_KEY_ENV": "K",
+    }
+    assert load_settings(env=env).models.extraction.api_key_env == "K"

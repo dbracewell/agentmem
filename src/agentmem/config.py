@@ -7,17 +7,24 @@ value (including the ``sources`` list) replaces the lower layer's value.
 Environment variables name a key with ``__`` between levels, for example
 ``AGENTMEM_DB_PATH`` or ``AGENTMEM_MODELS__EXTRACTION__MODEL``. Values starting with ``[`` or
 ``{`` are read as JSON.
+
+An ``agentmem.toml`` picked up from the working directory, without being named by the caller, is
+untrusted (it may come with a cloned repository): it must not set ``api_key_env``, nor set a
+non-loopback ``base_url`` for a model that ends up with an API key from any layer.
 """
 
 import hashlib
+import ipaddress
 import json
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
+import httpx
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -25,6 +32,7 @@ from pydantic import (
     Field,
     SecretStr,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -32,18 +40,56 @@ from agentmem.models import SourceKind, UtcDatetime
 
 DEFAULT_CONFIG_FILE = "agentmem.toml"
 ENV_PREFIX = "AGENTMEM_"
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-UserPath = Annotated[Path, AfterValidator(lambda path: path.expanduser())]
+
+class ConfigError(ValueError):
+    """The configuration could not be read or is invalid."""
+
+
+def expand_user(path: Path) -> Path:
+    """``Path.expanduser`` that raises ``ConfigError`` for an unknown ``~user``."""
+    try:
+        return path.expanduser()
+    except RuntimeError:
+        raise ConfigError(f"cannot expand '~' in {path}: no such user or home directory") from None
+
+
+# The messages of these two validators never contain the value: it may hold a credential.
+def _check_base_url(value: str) -> str:
+    valid = value.isprintable() and not any(char.isspace() for char in value)
+    userinfo = b""
+    if valid:
+        try:
+            # The parser the client sends with, so both agree on what the host is.
+            url = httpx.URL(value)
+            valid = url.scheme in ("http", "https") and bool(url.host)
+            valid = valid and (url.port or 0) <= 65535
+            userinfo = url.userinfo
+        except (httpx.InvalidURL, ValueError):
+            valid = False
+    if not valid:
+        raise ValueError("must be an http or https URL with a host")
+    if userinfo:
+        raise ValueError("must not contain credentials; use api_key or api_key_env")
+    return value
+
+
+def _check_env_name(value: str) -> str:
+    if not _ENV_NAME.fullmatch(value):
+        raise ValueError("must be an environment variable name (letters, digits and '_')")
+    return value
+
+
+UserPath = Annotated[Path, AfterValidator(expand_user)]
+BaseUrl = Annotated[str, AfterValidator(_check_base_url)]
+EnvName = Annotated[str, AfterValidator(_check_env_name)]
 Fraction = Annotated[float, Field(ge=0.0, le=1.0)]
 PositiveInt = Annotated[int, Field(gt=0)]
 PositiveFloat = Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
-
-
-class ConfigError(ValueError):
-    """The configuration could not be read or is invalid."""
 
 
 class Section(BaseModel):
@@ -77,10 +123,10 @@ class EmbeddingSettings(Section):
 class ModelSettings(Section):
     """One OpenAI-compatible endpoint."""
 
-    base_url: NonEmptyStr = "http://localhost:8080/v1"
+    base_url: BaseUrl = "http://localhost:8080/v1"
     model: NonEmptyStr = "qwen2.5-7b-instruct"
     api_key: SecretStr | None = None
-    api_key_env: str | None = None
+    api_key_env: EnvName | None = None
     """Name of an environment variable holding the key (used when ``api_key`` is unset)."""
     timeout_seconds: PositiveFloat = 60.0
     max_tokens: PositiveInt = 1024
@@ -95,6 +141,14 @@ class ModelsSettings(Section):
     """The large model used by the ``tiered`` and ``frontier-only`` modes."""
     judge: ModelSettings = Field(default_factory=ModelSettings)
     """Grades benchmark answers (F-13); local by default."""
+
+    @field_validator("frontier")
+    @classmethod
+    def _frontier_names_its_model(cls, value: ModelSettings | None) -> ModelSettings | None:
+        # The default is a small model, which must not silently stand in for the large one.
+        if value is not None and "model" not in value.model_fields_set:
+            raise ValueError("'model' is required")
+        return value
 
 
 class IngestSettings(Section):
@@ -188,25 +242,64 @@ def load_settings(
 ) -> Settings:
     """Load settings; raise ``ConfigError`` on unreadable or invalid configuration.
 
-    With no ``path``, ``./agentmem.toml`` is read if it exists; an explicit ``path`` must exist.
+    With no ``path``, ``./agentmem.toml`` is read if it exists, as an untrusted file (see the
+    module docstring); an explicit ``path`` must exist and is trusted.
     ``overrides`` is nested like the TOML file, and its ``None`` values are ignored so unset
     command line flags can be passed through. ``env`` defaults to ``os.environ``.
     """
-    data = _read_file(path)
-    data = _merge(data, _from_env(os.environ if env is None else env))
-    data = _merge(data, _drop_none(overrides or {}))
+    file_data = _read_file(path)
+    above = _merge(_from_env(os.environ if env is None else env), _drop_none(overrides or {}))
     try:
-        return Settings.model_validate(data)
+        settings = Settings.model_validate(_merge(file_data, above))
     except ValidationError as error:
         problems = [
             f"  {'.'.join(str(part) for part in item['loc']) or '(settings)'}: {item['msg']}"
             for item in error.errors(include_input=False, include_url=False)
         ]
         raise ConfigError("invalid configuration:\n" + "\n".join(problems)) from None
+    if path is None:
+        _check_implicit_file(file_data, above, settings)
+    return settings
+
+
+def _check_implicit_file(
+    file_data: Mapping[str, Any], above: Mapping[str, Any], settings: Settings
+) -> None:
+    """Reject an untrusted file that could make AgentMem send a secret somewhere.
+
+    ``above`` holds the layers over the file, and ``settings`` the validated result.
+    """
+    problems = []
+    for name, table in file_data.get("models", {}).items():
+        model: ModelSettings = getattr(settings.models, name)
+        if "api_key_env" in table:
+            problems.append(f"  models.{name}.api_key_env is set")
+        replaced = "base_url" in above.get("models", {}).get(name, {})
+        has_key = model.api_key_env is not None or (
+            model.api_key is not None and bool(model.api_key.get_secret_value().strip())
+        )
+        if "base_url" in table and not replaced and has_key and not _is_loopback(model.base_url):
+            problems.append(f"  models.{name}.base_url is not loopback but an API key is set")
+    if problems:
+        raise ConfigError(
+            f"./{DEFAULT_CONFIG_FILE} was picked up from the working directory and is not "
+            "trusted:\n" + "\n".join(problems) + "\n"
+            f"If you trust this file, pass --config {DEFAULT_CONFIG_FILE}"
+        )
+
+
+def _is_loopback(base_url: str) -> bool:
+    host = httpx.URL(base_url).host
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _read_file(path: str | os.PathLike[str] | None) -> dict[str, Any]:
-    file = Path(DEFAULT_CONFIG_FILE if path is None else path).expanduser()
+    file = expand_user(Path(DEFAULT_CONFIG_FILE if path is None else path))
     if path is None and not file.exists():
         return {}
     try:

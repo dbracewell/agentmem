@@ -98,13 +98,8 @@ def test_api_key_env_defaults_to_the_process_environment(monkeypatch):
         ({"api_key_env": "MISSING"}, {}),
         ({"api_key_env": "EMPTY"}, {"EMPTY": "  "}),
         ({"api_key_env": "BAD_VALUE"}, {"BAD_VALUE": f"{KEY}\nX-Other: 1"}),
-        ({"api_key_env": KEY}, {}),  # the key pasted where the variable name belongs
         ({"api_key": f"{KEY}\nX-Other: 1"}, {}),
         ({"api_key": f"{KEY}é"}, {}),
-        ({"api_key": KEY, "base_url": "ftp://host/v1"}, {}),
-        ({"api_key": KEY, "base_url": "localhost:8080/v1"}, {}),
-        ({"api_key": KEY, "base_url": "http://host:port/v1"}, {}),
-        ({"base_url": f"http://user:{KEY}@host/v1"}, {}),
         ({"base_url": f"http://host/v1?key={KEY}"}, {}),
         ({"base_url": f"http://host/v1#{KEY}"}, {}),
     ],

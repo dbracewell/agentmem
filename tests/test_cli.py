@@ -30,6 +30,15 @@ def test_unknown_argument_is_a_usage_error():
     assert exit_info.value.code == 2
 
 
+@pytest.mark.parametrize("command", [["init"], ["ingest", "."]])
+def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", "~no-such-user-x/a.toml", *command]) == 1
+    error = capsys.readouterr().err
+    assert "no such user" in error
+    assert "RuntimeError" not in error
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])
