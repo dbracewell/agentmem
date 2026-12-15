@@ -24,6 +24,7 @@ from agentmem.models import (
     ClaimView,
     EntityView,
     LinkKind,
+    Provenance,
     ProvenanceView,
     QueryType,
     SearchResult,
@@ -99,24 +100,21 @@ class HybridRetriever:
         vector_ids = [h.entity.entity_id for h in entity_hits]
         entity_scores = {h.entity.entity_id: h.score for h in entity_hits}
 
-        matched = list(dict.fromkeys([*name_ids, *vector_ids]))
         claims: dict[str, Claim] = {}
         by_name: list[str] = []
         by_vector: list[str] = []
-        for entity_id in matched:
-            for claim in self._claims_of(entity_id, as_of, known_at):
-                claims.setdefault(claim.claim_id, claim)
-                if entity_id in name_ids:
-                    by_name.append(claim.claim_id)
-                if entity_id in vector_ids:
-                    by_vector.append(claim.claim_id)
+        for ids, ranked in ((name_ids, by_name), (vector_ids, by_vector)):
+            for entity_id in ids:
+                for claim in self._claims_of(entity_id, as_of, known_at):
+                    claims.setdefault(claim.claim_id, claim)
+                    ranked.append(claim.claim_id)
 
         chunk_rank = {hit.chunk.chunk_id: i for i, hit in enumerate(chunk_hits)}
         supported: dict[str, int] = {}
         for claim_id in claims:
             ranks = [
                 chunk_rank[p.chunk_id]
-                for p in self._store.get_provenance(claim_id, live_only=True)
+                for p in self._provenance(claim_id, known_at)
                 if p.chunk_id in chunk_rank
             ]
             if ranks:
@@ -125,14 +123,14 @@ class HybridRetriever:
 
         fused_claims = rrf_fuse([by_name, by_vector, by_support], self._rrf_k)[:k]
         fused_entities = rrf_fuse([name_ids, vector_ids], self._rrf_k)[:k]
-        support_chunks = self._support_chunks(by_support[:k], chunk_rank)
+        support_chunks = self._support_chunks(by_support[:k], chunk_rank, known_at)
         fused_chunks = rrf_fuse(
             [[h.chunk.chunk_id for h in chunk_hits], support_chunks], self._rrf_k
         )
 
         return RetrievalResult(
             query_type=QueryType.HYBRID,
-            claims=[self._claim_view(claims[cid], score) for cid, score in fused_claims],
+            claims=[self._claim_view(claims[cid], score, known_at) for cid, score in fused_claims],
             entities=[
                 view
                 for eid, score in fused_entities
@@ -160,11 +158,19 @@ class HybridRetriever:
             return self._store.query_as_of(entity_id, as_of, known_at=known_at)
         return self._store.query_current(entity_id, known_at=known_at)
 
-    def _support_chunks(self, claim_ids: list[str], chunk_rank: dict[str, int]) -> list[str]:
+    def _provenance(self, claim_id: str, known_at: datetime | None) -> list[Provenance]:
+        records = self._store.get_provenance(claim_id, live_only=True)
+        if known_at is None:
+            return records
+        return [p for p in records if p.added_at <= known_at]
+
+    def _support_chunks(
+        self, claim_ids: list[str], chunk_rank: dict[str, int], known_at: datetime | None
+    ) -> list[str]:
         """Retrieved chunks that back the best claims, in claim order."""
         out: list[str] = []
         for claim_id in claim_ids:
-            for p in self._store.get_provenance(claim_id, live_only=True):
+            for p in self._provenance(claim_id, known_at):
                 if p.chunk_id in chunk_rank and p.chunk_id not in out:
                     out.append(p.chunk_id)
         return out
@@ -206,7 +212,7 @@ class HybridRetriever:
         entity = self._store.get_canonical_entity(entity_id)
         return entity.name if entity else entity_id
 
-    def _claim_view(self, claim: Claim, score: float) -> ClaimView:
+    def _claim_view(self, claim: Claim, score: float, known_at: datetime | None) -> ClaimView:
         if claim.object_entity_id is not None:
             obj = self._entity_name(claim.object_entity_id)
         else:
@@ -215,9 +221,10 @@ class HybridRetriever:
             link.to_claim_id
             for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
             if link.from_claim_id == claim.claim_id
+            and (known_at is None or link.tx_from <= known_at)
         ]
         provenance: list[ProvenanceView] = []
-        for p in self._store.get_provenance(claim.claim_id, live_only=True):
+        for p in self._provenance(claim.claim_id, known_at):
             document = self._store.get_document(p.doc_id)
             provenance.append(
                 ProvenanceView(
