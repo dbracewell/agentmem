@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]+")
 MAX_FIELD = 200
 MAX_REASON = 500
 
@@ -13,7 +13,7 @@ MAX_REASON = 500
 def clean(text: object, limit: int = MAX_FIELD) -> str:
     """``text`` on one line: control characters replaced, length bounded."""
     text = _CONTROL.sub(" ", str(text))
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return text if len(text) <= limit else text[: limit - 1] + "\N{HORIZONTAL ELLIPSIS}"
 
 
 class DatasetError(ValueError):

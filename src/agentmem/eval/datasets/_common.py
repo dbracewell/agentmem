@@ -117,7 +117,7 @@ def download_file(
         if sha256 is not None and digest.hexdigest() != sha256.lower():
             raise DatasetError(f"{url} does not match its pinned SHA-256; it was discarded")
         os.replace(partial, target)
-    except (OSError, httpx.HTTPError) as error:
+    except (OSError, httpx.HTTPError, httpx.InvalidURL) as error:
         raise DatasetError(f"cannot download {url}: {describe(error)}; {_NETWORK_HINT}") from error
     finally:
         if partial is not None:

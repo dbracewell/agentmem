@@ -180,7 +180,8 @@ def download(
 
 def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.Response]:
     """Stream ``url``, following redirects by hand so that none can leave HTTPS."""
-    origin: tuple[str, str, int | None] | None = None
+    initial: tuple[str, str, int | None] | None = None
+    left_origin = False
     for _ in range(_MAX_REDIRECTS + 1):
         request = client.build_request("GET", url)
         if request.url.scheme != "https":
@@ -188,12 +189,20 @@ def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.R
                 destination, "refusing to download over a connection that is not HTTPS"
             )
         here = (request.url.scheme, request.url.host, request.url.port)
-        if origin is not None and here != origin:
+        if initial is None:
+            initial = here
+        elif here != initial:
+            left_origin = True  # latched: later hops stay untrusted even on the same new host
+        if left_origin:
             # Credentials set on the client belong to the first host, not a redirect target.
             for name in ("authorization", "proxy-authorization", "cookie"):
                 request.headers.pop(name, None)
-        origin = here
-        response = client.send(request, stream=True, follow_redirects=False)
+        response = client.send(
+            request,
+            stream=True,
+            follow_redirects=False,
+            auth=None if left_origin else httpx.USE_CLIENT_DEFAULT,
+        )
         try:
             if not response.is_redirect:
                 yield response

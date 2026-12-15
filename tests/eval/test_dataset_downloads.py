@@ -395,6 +395,50 @@ def test_graphrag_cross_origin_redirect_drops_credentials(tmp_path):
     assert seen["cdn.invalid"] is None
 
 
+def test_graphrag_two_hop_foreign_redirect_and_client_auth_drop_credentials(tmp_path):
+    seen: list[tuple[str, str, str | None, str | None]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.url.host,
+                request.url.path,
+                request.headers.get("authorization"),
+                request.headers.get("cookie"),
+            )
+        )
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"location": "https://cdn.invalid/step1"})
+        if request.url.path == "/step1":
+            return httpx.Response(302, headers={"location": "/step2"})
+        return httpx.Response(200, content=BODY)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handle),
+        headers={"Authorization": "Bearer secret"},
+        cookies={"session": "s"},
+        auth=httpx.BasicAuth("user", "pass"),
+    )
+    graphrag_bench.download(tmp_path, ["medical"], client=client)
+
+    first = seen[0]
+    assert first[0] == "huggingface.co" and first[2] is not None
+    foreign = [entry for entry in seen if entry[0] == "cdn.invalid"]
+    assert {entry[1] for entry in foreign} >= {"/step1", "/step2"}
+    assert all(entry[2] is None and entry[3] is None for entry in foreign)
+
+
+def test_common_malformed_url_is_a_dataset_error(tmp_path):
+    with pytest.raises(DatasetError, match="cannot download"):
+        _common.download_file(
+            "https://example.invalid:notaport/x",
+            Path("x.json"),
+            base_dir=tmp_path,
+            max_bytes=100,
+            transport=_serve(),
+        )
+
+
 def test_graphrag_malformed_location_is_a_dataset_error(tmp_path):
     def handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(302, headers={"location": "https://exa mple:99999999/x"})
