@@ -1,9 +1,15 @@
+import os
+import stat
+from datetime import timedelta
+
 import pytest
 
 from agentmem.config import Settings
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
-from agentmem.models import GraphStats
+from agentmem.models import Claim, ClaimStatus, Entity, GraphStats
+from agentmem.names import normalize_name
+from agentmem.store.base import StoreError
 
 
 def test_empty_engine_has_empty_stats(engine):
@@ -105,3 +111,113 @@ def test_configured_hashing_embedder_and_reopen(tmp_path):
         assert engine.ingest_path(note).errors == []
     with MemoryEngine.open(settings) as engine:
         assert engine.stats().documents == 1
+
+
+def test_engine_close_closes_store(fixed_clock, hashing_embedder):
+    opened = MemoryEngine.open(
+        Settings(db_path=":memory:"), clock=fixed_clock, embedder=hashing_embedder
+    )
+    assert opened.stats() == GraphStats()
+    opened.close()
+    with pytest.raises(StoreError, match="closed"):
+        opened.stats()
+
+
+def test_ingest_directory_skips_pycache_and_records_unreadable_subdir(engine, tmp_path):
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "cached.py").write_text("x = 1\n")
+    (tmp_path / "good.py").write_text("y = 2\n")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "hidden.md").write_text("secret")
+
+    if os.geteuid() != 0:
+        locked.chmod(0)
+    try:
+        report = engine.ingest_path(tmp_path)
+    finally:
+        locked.chmod(stat.S_IRWXU)
+
+    if os.geteuid() != 0:
+        assert report.files_ingested == 1
+        assert [error.path for error in report.errors] == [str(locked)]
+    else:
+        assert report.files_ingested == 2
+
+
+def test_ingest_modified_file_updates_chunks_and_current_stats(engine, tmp_path, fixed_clock):
+    note = tmp_path / "note.md"
+    note.write_text("# A\n\nFirst.\n\n# B\n\nSecond.\n")
+    first = engine.ingest_path(note)
+    assert (first.files_ingested, first.chunks_added, first.chunks_reused) == (1, 2, 0)
+
+    fixed_clock.advance(timedelta(hours=1))
+    note.write_text("# A\n\nFirst.\n\n# B\n\nUpdated.\n")
+    second = engine.ingest_path(note)
+    assert (second.files_ingested, second.chunks_added, second.chunks_reused) == (1, 1, 1)
+    # Stats count current document and current chunks only, not closed history.
+    assert engine.stats().documents == 1
+    assert engine.stats().chunks == 2
+
+
+def test_stats_counts_entities_merged_claims_and_versions(engine, tmp_path, fixed_clock):
+    note = tmp_path / "note.md"
+    note.write_text("Ada works at Acme.")
+    engine.ingest_path(note)
+
+    store = engine._store
+    now = fixed_clock.now()
+    ada = store.add_entity(
+        Entity(
+            name="Ada",
+            norm_name=normalize_name("Ada"),
+            type="person",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    store.add_entity(
+        Entity(
+            name="Countess",
+            norm_name=normalize_name("Countess"),
+            type="person",
+            canonical_id=ada.entity_id,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
+    c1 = Claim(
+        subject_id=ada.entity_id,
+        predicate="works_at",
+        object_literal="OldCo",
+        object_norm="oldco",
+        valid_from=now,
+        tx_from=now,
+        confidence=0.8,
+    )
+    c2 = Claim(
+        subject_id=ada.entity_id,
+        predicate="works_at",
+        object_literal="NewCo",
+        object_norm="newco",
+        valid_from=now,
+        tx_from=now,
+        confidence=0.9,
+    )
+    store.insert_claim(c1)
+    store.insert_claim(c2)
+    fixed_clock.advance(timedelta(hours=1))
+    store.revise_claim(c1.version_id, {"status": ClaimStatus.SUPERSEDED})
+
+    stats = engine.stats()
+    assert stats == GraphStats(
+        documents=1,
+        chunks=1,
+        entities=1,
+        merged_entities=1,
+        claims=2,
+        active_claims=1,
+        claim_versions=3,
+        communities=0,
+    )

@@ -1,11 +1,15 @@
+import logging
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from agentmem.cli import main
 from agentmem.config import Settings, load_settings
+from agentmem.store.duckdb_store import DuckDBStore
 
 
 def test_help_exits_zero(capsys):
@@ -128,6 +132,169 @@ def test_database_in_use(project, capsys):
     try:
         assert holder.stdout.readline().strip() == "ready"
         assert main(["ingest", "."]) == 1
-        assert "database is in use" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "database is in use by `agentmem serve`" in err
+        assert main(["init"]) == 1
+        err = capsys.readouterr().err
+        assert "database is in use by `agentmem serve`" in err
     finally:
         holder.communicate(timeout=30)
+
+
+def test_init_creates_migrated_database_and_respects_symlink_config(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+
+    target = tmp_path / "real.toml"
+    target.write_text('[embedding]\nprovider = "hashing"\n')
+    (tmp_path / "agentmem.toml").symlink_to(target)
+
+    assert main(["init"]) == 0
+    out = capsys.readouterr().out
+    assert "kept existing config" in out
+    assert target.read_text() == '[embedding]\nprovider = "hashing"\n'
+
+    db_file = tmp_path / ".agentmem" / "memory.duckdb"
+    assert db_file.is_file()
+    with DuckDBStore(db_file) as store:
+        assert store.get_meta("schema_version") is not None
+        assert store.get_meta("embed_model_id") == "hashing-v1"
+
+
+def test_init_db_flag_overrides_existing_config_without_modifying_it(project, capsys):
+    config = project / "agentmem.toml"
+    before = config.read_text()
+
+    assert main(["--db", "custom/override.duckdb", "init"]) == 0
+    out = capsys.readouterr().out
+    assert "kept existing config" in out
+    assert "created database" in out
+    assert config.read_text() == before
+    assert (project / "custom" / "override.duckdb").is_file()
+    assert not (project / ".agentmem" / "memory.duckdb").exists()
+
+
+def test_ingest_honours_config_and_db_flags(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+
+    cfg = tmp_path / "conf" / "custom.toml"
+    cfg.parent.mkdir()
+    cfg.write_text('[embedding]\nprovider = "hashing"\n')
+    note = tmp_path / "note.md"
+    note.write_text("hello world")
+
+    assert main(["--config", str(cfg), "--db", "alt.duckdb", "ingest", str(note)]) == 0
+    out = capsys.readouterr().out
+    assert "1 ingested, 0 unchanged" in out
+    assert (tmp_path / "alt.duckdb").is_file()
+    assert not (tmp_path / ".agentmem" / "memory.duckdb").exists()
+    with DuckDBStore(tmp_path / "alt.duckdb") as store:
+        assert store.graph_stats().documents == 1
+
+
+def test_ingest_missing_explicit_config_is_a_runtime_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", "does-not-exist.toml", "ingest", "."]) == 1
+    assert "cannot read config file" in capsys.readouterr().err
+
+
+def test_ingest_directory_with_bad_and_good_files_reports_both(project, capsys):
+    folder = project / "docs"
+    folder.mkdir()
+    (folder / "good.md").write_text("readable note")
+    (folder / "bad.txt").write_bytes(b"\x00\x00\x00")
+
+    assert main(["ingest", "docs"]) == 1
+    captured = capsys.readouterr()
+    assert "docs: 1 ingested, 0 unchanged, 1 skipped" in captured.out
+    assert "bad.txt" in captured.err
+
+
+def test_ingest_incremental_update_reports_reused_chunks(project, capsys):
+    note = project / "doc.md"
+    note.write_text("# One\n\nAlpha paragraph.\n\n# Two\n\nBeta paragraph.\n")
+    assert main(["ingest", "doc.md"]) == 0
+    first_out = capsys.readouterr().out
+    assert "1 ingested" in first_out
+    assert "chunks: 2 added, 0 reused" in first_out
+
+    note.write_text("# One\n\nAlpha paragraph.\n\n# Two\n\nGamma paragraph.\n")
+    assert main(["ingest", "doc.md"]) == 0
+    second_out = capsys.readouterr().out
+    assert "1 ingested" in second_out
+    assert "chunks: 1 added, 1 reused" in second_out
+
+
+def test_ingest_embedder_error_is_a_runtime_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+
+    assert main(["init"]) == 0
+    capsys.readouterr()
+    (tmp_path / "note.md").write_text("hello")
+    assert main(["ingest", "note.md"]) == 1
+    assert "embed" in capsys.readouterr().err
+
+
+def test_verbose_flag_sets_log_level_and_keeps_stdout_clean(project, capsys):
+    root, package = logging.getLogger(), logging.getLogger("agentmem")
+    handlers, level = root.handlers[:], package.level
+    try:
+        (project / "outside.md").write_text("secret")
+        folder = project / "notes"
+        folder.mkdir()
+        (folder / "link.md").symlink_to(project / "outside.md")
+
+        assert main(["-v", "ingest", "notes"]) == 0
+        assert package.level == logging.INFO
+        captured = capsys.readouterr()
+        assert "skipping symbolic link" in captured.err
+        assert "skipping symbolic link" not in captured.out
+
+        assert main(["-vv", "ingest", "notes"]) == 0
+        assert package.level == logging.DEBUG
+    finally:
+        root.handlers[:] = handlers
+        package.setLevel(level)
+
+
+def test_unexpected_runtime_exception_exits_one(project, monkeypatch, capsys):
+    def boom(self, path):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("agentmem.cli.MemoryEngine.ingest_path", boom)
+    assert main(["ingest", "."]) == 1
+    assert "RuntimeError: kaboom" in capsys.readouterr().err
+
+
+@pytest.mark.integration
+def test_cli_entrypoint_process_exit_codes(project):
+    candidate = Path(sys.executable).with_name("agentmem")
+    agentmem_bin = str(candidate) if candidate.is_file() else shutil.which("agentmem")
+    assert agentmem_bin is not None
+
+    ok = subprocess.run([agentmem_bin, "--help"], capture_output=True, text=True, check=False)
+    assert ok.returncode == 0
+
+    usage = subprocess.run(
+        [agentmem_bin, "ingest"], capture_output=True, text=True, check=False
+    )
+    assert usage.returncode == 2
+
+    runtime = subprocess.run(
+        [agentmem_bin, "--config", "missing.toml", "ingest", "."],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert runtime.returncode == 1
+    assert "agentmem: error:" in runtime.stderr
