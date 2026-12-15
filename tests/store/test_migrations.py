@@ -232,9 +232,7 @@ def test_embedding_mismatch_with_single_setting_leaves_pending_migration_unappli
     newer = [*base, next_migration()]
 
     with pytest.raises(EmbeddingMismatchError) as error:
-        DuckDBStore(
-            path, clock=fixed_clock, embed_model_id=model, embed_dim=dim, migrations=newer
-        )
+        DuckDBStore(path, clock=fixed_clock, embed_model_id=model, embed_dim=dim, migrations=newer)
 
     assert "'m'" in str(error.value) and "dim 4" in str(error.value)
     with duckdb.connect(str(path)) as connection:

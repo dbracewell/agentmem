@@ -103,9 +103,7 @@ def test_missing_small_client_fails():
         ModelRouter(small={TaskClass.EXTRACTION: ScriptedLLM()})
 
 
-@pytest.mark.parametrize(
-    ("mode", "section"), [("all-small", "gardener"), ("tiered", "frontier")]
-)
+@pytest.mark.parametrize(("mode", "section"), [("all-small", "gardener"), ("tiered", "frontier")])
 def test_unusable_model_settings_name_the_section(mode, section):
     models = MODELS | {section: {"model": "m", "api_key_env": "UNSET_KEY"}}
     with pytest.raises(ConfigError, match=rf"models\.{section}: .*api_key_env"):

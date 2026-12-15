@@ -55,9 +55,7 @@ class ClaimPerChunk:
             raise RuntimeError("model is down")
         word = chunk.text.split()[-1].strip(".")
         existing = [
-            claim
-            for claim in self.store.list_claims(self.subject_id)
-            if claim.object_norm == word
+            claim for claim in self.store.list_claims(self.subject_id) if claim.object_norm == word
         ]
         claim = (
             existing[0]

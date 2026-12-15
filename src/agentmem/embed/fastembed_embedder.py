@@ -23,8 +23,7 @@ class FastEmbedEmbedder:
             ) from error
 
         dims = {
-            entry["model"].lower(): entry["dim"]
-            for entry in TextEmbedding.list_supported_models()
+            entry["model"].lower(): entry["dim"] for entry in TextEmbedding.list_supported_models()
         }
         if model.lower() not in dims:
             raise EmbedderError(f"fastembed does not support the embedding model {model!r}")

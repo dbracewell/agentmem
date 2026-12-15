@@ -177,9 +177,10 @@ def _fetch(client: httpx.Client, url: str, destination: Path) -> None:
     handle, temporary_name = tempfile.mkstemp(dir=destination.parent, suffix=".part")
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(handle, "wb") as file, client.stream(
-            "GET", url, follow_redirects=True
-        ) as response:
+        with (
+            os.fdopen(handle, "wb") as file,
+            client.stream("GET", url, follow_redirects=True) as response,
+        ):
             response.raise_for_status()
             size = 0
             for block in response.iter_bytes():
