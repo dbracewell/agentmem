@@ -114,11 +114,15 @@ class MemoryEngine:
                 IngestError(path=str(error.filename), message=f"cannot read: {error.strerror}")
             )
 
+        cache = self.settings.embedding.cache_dir.resolve()
+
         for folder, directories, names in os.walk(target, onerror=unreadable):
             directories[:] = sorted(
                 name
                 for name in directories
-                if not name.startswith(".") and name not in _SKIPPED_DIRS
+                if not name.startswith(".")
+                and name not in _SKIPPED_DIRS
+                and Path(folder, name).resolve() != cache
             )
             for name in sorted(names):
                 file = Path(folder, name)

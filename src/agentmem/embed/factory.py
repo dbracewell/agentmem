@@ -23,7 +23,7 @@ def create_embedder(settings: Settings) -> Embedder:
     embedding = settings.embedding
     if embedding.provider == "hashing":
         return HashingEmbedder(embedding.dim)
-    embedder = FastEmbedEmbedder(embedding.model)
+    embedder = FastEmbedEmbedder(embedding.model, embedding.cache_dir)
     if embedder.dim != embedding.dim:
         raise EmbedderError(
             f"embedding.dim is {embedding.dim} but model {embedding.model!r} produces "
