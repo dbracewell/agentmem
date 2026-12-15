@@ -5,7 +5,6 @@ fixed text, status codes and exception class names: request headers, server repl
 underlying exception messages can all carry the API key.
 """
 
-import ipaddress
 import json
 import os
 import re
@@ -17,23 +16,13 @@ import httpx
 
 from agentmem.config import ModelSettings
 from agentmem.llm.base import LLMError, parse_json_object
+from agentmem.netutil import is_loopback_host
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _CONNECT_TIMEOUT = 10.0
 _RETRIES = 2
 _BACKOFF_SECONDS = 0.1
-
-
-def _is_loopback_ip(host: str) -> bool:
-    try:
-        address = ipaddress.ip_address(host.strip("[]"))
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-            address = address.ipv4_mapped
-        return address.is_loopback
-    except ValueError:
-        return False
 
 
 class OpenAICompatibleClient:
@@ -56,7 +45,7 @@ class OpenAICompatibleClient:
         self._model = settings.model
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
-        loopback = url.host.lower() in _LOOPBACK_HOSTS or _is_loopback_ip(url.host)
+        loopback = is_loopback_host(url.host)
         if key and url.scheme != "https" and not loopback:
             raise LLMError(
                 "refusing to send an API key over plain http to a non-loopback host; "
