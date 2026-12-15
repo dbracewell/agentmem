@@ -12,6 +12,7 @@ does not change over time, so every input has the same time and no question test
 ``download`` fetches the files into ``eval/data/`` (gitignored); they are never committed.
 """
 
+import hashlib
 import json
 import os
 import tempfile
@@ -23,7 +24,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from agentmem.eval.datasets.errors import DatasetError, describe, read_text
+from agentmem.eval.datasets.errors import DatasetError, clean, describe, read_text
 from agentmem.eval.types import BenchInput, BenchItem
 from agentmem.models import QueryType
 
@@ -33,6 +34,10 @@ DATA_DIR = Path("eval") / "data"
 CORPUS_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 """A stand-in time: the dataset has none."""
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+SHA256: dict[str, str] = {}
+"""Pinned SHA-256 per file name (e.g. ``Corpus/medical.json``); empty until verified."""
+_MAX_REDIRECTS = 5
+_NETWORK_HINT = "check the network connection and try again, or download the file by hand"
 
 _QUERY_TYPES = {
     "Fact Retrieval": QueryType.FACTUAL,
@@ -166,30 +171,75 @@ def download(
     client = client or httpx.Client(timeout=60)
     try:
         for name in names:
-            _fetch(client, f"{BASE_URL}/{name}", target / name)
+            _fetch(client, f"{BASE_URL}/{name}", target / name, SHA256.get(name))
     finally:
         if own_client:
             client.close()
     return target
 
 
-def _fetch(client: httpx.Client, url: str, destination: Path) -> None:
+def _open(client: httpx.Client, url: str, destination: Path) -> Iterator[httpx.Response]:
+    """Stream ``url``, following redirects by hand so that none can leave HTTPS."""
+    initial: tuple[str, str, int | None] | None = None
+    left_origin = False
+    for _ in range(_MAX_REDIRECTS + 1):
+        request = client.build_request("GET", url)
+        if request.url.scheme != "https":
+            raise DatasetError(
+                destination, "refusing to download over a connection that is not HTTPS"
+            )
+        here = (request.url.scheme, request.url.host, request.url.port)
+        if initial is None:
+            initial = here
+        elif here != initial:
+            left_origin = True  # latched: later hops stay untrusted even on the same new host
+        if left_origin:
+            # Credentials set on the client belong to the first host, not a redirect target.
+            for name in ("authorization", "proxy-authorization", "cookie"):
+                request.headers.pop(name, None)
+        response = client.send(
+            request,
+            stream=True,
+            follow_redirects=False,
+            auth=None if left_origin else httpx.USE_CLIENT_DEFAULT,
+        )
+        try:
+            if not response.is_redirect:
+                yield response
+                return
+            location = response.headers.get("location")
+            if not location:
+                raise DatasetError(destination, "download failed: redirect without a location")
+            url = str(response.url.join(location))
+        finally:
+            response.close()
+    raise DatasetError(destination, "download failed: too many redirects")
+
+
+def _fetch(client: httpx.Client, url: str, destination: Path, sha256: str | None = None) -> None:
     handle, temporary_name = tempfile.mkstemp(dir=destination.parent, suffix=".part")
     temporary = Path(temporary_name)
     try:
-        with (
-            os.fdopen(handle, "wb") as file,
-            client.stream("GET", url, follow_redirects=True) as response,
-        ):
-            response.raise_for_status()
-            size = 0
-            for block in response.iter_bytes():
-                size += len(block)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise DatasetError(destination, f"larger than {MAX_DOWNLOAD_BYTES} bytes")
-                file.write(block)
+        with os.fdopen(handle, "wb") as file:
+            digest = hashlib.sha256()
+            for response in _open(client, url, destination):
+                if response.status_code != 200:
+                    raise DatasetError(
+                        destination,
+                        f"download failed: HTTP status {response.status_code}; {_NETWORK_HINT}",
+                    )
+                size = 0
+                for block in response.iter_bytes():
+                    size += len(block)
+                    if size > MAX_DOWNLOAD_BYTES:
+                        raise DatasetError(destination, f"larger than {MAX_DOWNLOAD_BYTES} bytes")
+                    digest.update(block)
+                    file.write(block)
+        if sha256 is not None and digest.hexdigest() != sha256.lower():
+            raise DatasetError(destination, "does not match its pinned SHA-256; it was discarded")
         temporary.replace(destination)
-    except httpx.HTTPError as error:
-        raise DatasetError(destination, f"download failed: {error}") from error
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as error:
+        detail = clean(f"{type(error).__name__}: {error}", 200)
+        raise DatasetError(destination, f"download failed: {detail}; {_NETWORK_HINT}") from error
     finally:
         temporary.unlink(missing_ok=True)

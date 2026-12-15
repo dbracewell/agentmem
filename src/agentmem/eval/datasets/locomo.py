@@ -45,6 +45,9 @@ _HOW_TO_DOWNLOAD = (
     'uv run python -c "from agentmem.eval.datasets import locomo; locomo.download()"'
 )
 
+SHA256: str | None = None
+"""Pinned SHA-256 of the download; unset until a real download has been verified."""
+
 
 def download(*, base_dir: Path = Path("."), transport: httpx.BaseTransport | None = None) -> Path:
     """Download the data to ``base_dir/eval/data/locomo/`` and return its path."""
@@ -54,6 +57,7 @@ def download(*, base_dir: Path = Path("."), transport: httpx.BaseTransport | Non
         base_dir=base_dir,
         max_bytes=_MAX_BYTES,
         transport=transport,
+        sha256=SHA256,
     )
 
 

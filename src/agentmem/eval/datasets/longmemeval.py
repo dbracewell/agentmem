@@ -47,6 +47,9 @@ _HOW_TO_DOWNLOAD = (
     "(variant 's'; also 'oracle' or 'm')."
 )
 
+SHA256: dict[str, str] = {}
+"""Pinned SHA-256 per variant; empty until real downloads have been verified."""
+
 
 def download(
     variant: str = "s",
@@ -64,6 +67,7 @@ def download(
         base_dir=base_dir,
         max_bytes=_MAX_BYTES,
         transport=transport,
+        sha256=SHA256.get(variant),
     )
 
 
