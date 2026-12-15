@@ -229,9 +229,9 @@ def test_bench_item_allows_equal_timestamps_and_normalizes_timezones():
 def test_bench_types_are_frozen_forbid_extra_and_validate_fields():
     item = _item()
     with pytest.raises(ValidationError):
-        item.question = "changed"  # type: ignore[misc]
+        item.question = "changed"  # type: ignore[misc]  # frozen model must reject this
     with pytest.raises(ValidationError):
-        BenchInput(text="x", at=T1, extra_field=1)  # type: ignore[call-arg]
+        BenchInput(text="x", at=T1, extra_field=1)  # type: ignore[call-arg]  # extra is forbidden
     with pytest.raises(ValidationError):
         BenchItem(
             item_id="q1",

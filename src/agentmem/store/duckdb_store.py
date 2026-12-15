@@ -27,6 +27,7 @@ from agentmem.models import (
     Entity,
     EntityAlias,
     GardenerRun,
+    GraphStats,
     IngestLogEntry,
     LinkKind,
     Provenance,
@@ -839,6 +840,22 @@ class DuckDBStore:
             GardenerRun.model_validate({**row, "stats": json.loads(row["stats"])}) for row in rows
         ]
 
+    def graph_stats(self) -> GraphStats:
+        rows = self._rows(
+            "SELECT "
+            "(SELECT count(*) FROM documents WHERE tx_to IS NULL) AS documents, "
+            "(SELECT count(*) FROM chunks WHERE tx_to IS NULL) AS chunks, "
+            "(SELECT count(*) FROM entities WHERE canonical_id = entity_id) AS entities, "
+            "(SELECT count(*) FROM entities WHERE canonical_id <> entity_id) AS merged_entities, "
+            "(SELECT count(DISTINCT claim_id) FROM claims WHERE tx_to IS NULL) AS claims, "
+            "(SELECT count(DISTINCT claim_id) FROM claims "
+            "WHERE tx_to IS NULL AND status = ?) AS active_claims, "
+            "(SELECT count(*) FROM claims) AS claim_versions, "
+            "(SELECT count(*) FROM communities) AS communities",
+            [ClaimStatus.ACTIVE.value],
+        )
+        return GraphStats.model_validate(rows[0])
+
     def add_run(self, manifest: RunManifest) -> None:
         with self._transaction() as cursor:
             cursor.execute(
@@ -857,9 +874,11 @@ def _connect(database: str) -> duckdb.DuckDBPyConnection:
             Path(database).parent.mkdir(parents=True, exist_ok=True)
         return duckdb.connect(database)
     except (OSError, duckdb.Error) as error:
-        if "lock" in str(error).lower():
+        message = str(error).lower()
+        # DuckDB's wording on POSIX and on Windows.
+        if "could not set lock" in message or "used by another process" in message:
             raise StoreError(
-                f"database {database} is in use by another process (is `agentmem serve` running?)"
+                f"database is in use by `agentmem serve` or another process: {database}"
             ) from error
         raise StoreError(f"cannot open database {database}: {error}") from error
 

@@ -7,7 +7,7 @@ import pytest
 
 from agentmem.config import Settings
 from agentmem.embed.base import EmbedderError
-from agentmem.embed.factory import create_embedder
+from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.embed.fastembed_embedder import FastEmbedEmbedder
 from agentmem.embed.hashing import HashingEmbedder
 
@@ -50,6 +50,17 @@ def test_selects_hashing_with_the_configured_dim(no_fastembed):
     assert isinstance(embedder, HashingEmbedder)
     assert embedder.dim == 32
     assert embedder.model_id == "hashing-v1"
+
+
+def test_embedding_identity_needs_no_model(no_fastembed):
+    assert embedding_identity(settings(provider="hashing", model="ignored", dim=64)) == (
+        "hashing-v1",
+        64,
+    )
+    assert embedding_identity(settings(provider="fastembed", model="my/model", dim=512)) == (
+        "my/model",
+        512,
+    )
 
 
 def test_fastembed_is_imported_lazily():
