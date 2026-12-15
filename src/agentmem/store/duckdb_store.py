@@ -8,7 +8,7 @@ import json
 import os
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -137,6 +137,9 @@ class DuckDBStore:
         self.close()
 
     # --- connections ---------------------------------------------------------
+
+    def transaction(self) -> AbstractContextManager[object]:
+        return self._transaction()
 
     def _cursor(self) -> duckdb.DuckDBPyConnection:
         with self._cursor_lock:

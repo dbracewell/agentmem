@@ -4,6 +4,7 @@ Later stories add methods to ``Store``; existing signatures do not change.
 """
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, NamedTuple, Protocol
 
@@ -82,6 +83,10 @@ class Store(Protocol):
     """The only persistence API. Writes are safe to call from several threads."""
 
     def close(self) -> None: ...
+
+    def transaction(self) -> AbstractContextManager[object]:
+        """Make the writes of this thread inside the block atomic; other writers wait."""
+        ...
 
     # --- meta ----------------------------------------------------------------
 
