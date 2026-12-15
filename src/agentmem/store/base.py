@@ -4,6 +4,7 @@ Later stories add methods to ``Store``; existing signatures do not change.
 """
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, NamedTuple, Protocol
 
 from agentmem.config import RunManifest
@@ -68,6 +69,13 @@ class EntityName(NamedTuple):
     canonical_id: str
     type: str
     norm_name: str
+
+
+class TimelineEntry(NamedTuple):
+    """One claim in a timeline, with the ``SUPERSEDED_BY`` links that lead away from it."""
+
+    claim: Claim
+    superseded_by: tuple[ClaimLink, ...] = ()
 
 
 class Store(Protocol):
@@ -218,6 +226,34 @@ class Store(Protocol):
 
         Versions that are no longer current or are already consolidated are skipped.
         """
+        ...
+
+    # --- bitemporal queries (architecture §3) --------------------------------
+    # All cover the entities merged with ``entity_id``, order by ``valid_from`` and return
+    # nothing for an unknown entity. ``known_at`` asks what was believed at that transaction
+    # time instead of now. Times must be timezone-aware, or ``StoreError`` is raised.
+
+    def query_current(
+        self, entity_id: str, *, predicate: str | None = None, known_at: datetime | None = None
+    ) -> list[Claim]:
+        """The current state: ``active`` claims with no ``valid_to``."""
+        ...
+
+    def query_as_of(
+        self,
+        entity_id: str,
+        valid_at: datetime,
+        *,
+        predicate: str | None = None,
+        known_at: datetime | None = None,
+    ) -> list[Claim]:
+        """The claims, ``active`` or ``superseded``, that were valid at ``valid_at``."""
+        ...
+
+    def query_timeline(
+        self, entity_id: str, *, predicate: str | None = None
+    ) -> list[TimelineEntry]:
+        """Every claim as now known, of any status, with its ``SUPERSEDED_BY`` links."""
         ...
 
     # --- provenance and links ------------------------------------------------
