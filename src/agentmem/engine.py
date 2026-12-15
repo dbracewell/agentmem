@@ -136,12 +136,12 @@ class MemoryEngine:
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
-            return self._ingest_target(target)
+            return self._ingest_target(target, follow_symlinks)
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
 
-    def _ingest_target(self, target: str) -> IngestReport:
+    def _ingest_target(self, target: str, follow_symlinks: bool = True) -> IngestReport:
         if not os.path.isdir(target):
             return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
