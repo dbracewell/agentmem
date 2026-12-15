@@ -19,6 +19,7 @@ import numpy as np
 from agentmem.clock import Clock, SystemClock
 from agentmem.config import EmbeddingSettings, RunManifest
 from agentmem.models import (
+    AliasSource,
     Chunk,
     Claim,
     ClaimLink,
@@ -464,6 +465,22 @@ class DuckDBStore:
                 "VALUES (?, ?, ?, ?, ?)",
                 [alias.entity_id, alias.alias, norm, alias.source.value, alias.added_at],
             )
+
+    def remove_merge_alias(self, entity_id: str, norm_alias: str) -> bool:
+        norm = normalize_name(norm_alias)
+        with self._transaction() as cursor:
+            if not self._rows(
+                "SELECT 1 FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? "
+                "AND source = ?",
+                [entity_id, norm, AliasSource.MERGE.value],
+            ):
+                return False
+            cursor.execute(
+                "DELETE FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? "
+                "AND source = ?",
+                [entity_id, norm, AliasSource.MERGE.value],
+            )
+            return True
 
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         rows = self._rows(

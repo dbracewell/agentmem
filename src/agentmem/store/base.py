@@ -184,6 +184,13 @@ class Store(Protocol):
         """Add an alias. One whose normalized form the entity already has is ignored."""
         ...
 
+    def remove_merge_alias(self, entity_id: str, norm_alias: str) -> bool:
+        """Delete this entity's alias whose source is ``merge`` (an undo); keep any other.
+
+        Return whether a row was deleted.
+        """
+        ...
+
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         """Aliases of all entities sharing the ``canonical_id`` of ``entity_id``."""
         ...
