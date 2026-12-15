@@ -135,7 +135,7 @@ def test_timeout_is_retried_then_raises_llm_error_without_the_key(caplog):
 
     def handler(request):
         calls.append(request)
-        raise httpx.ReadTimeout(f"timed out with Bearer {KEY}", request=request)
+        raise httpx.ConnectTimeout(f"timed out with Bearer {KEY}", request=request)
 
     llm = make(handler, api_key=KEY)
     with pytest.raises(LLMError, match="timed out") as caught:
@@ -156,6 +156,18 @@ def test_timeout_then_success_returns_the_reply():
 
     assert make(handler).complete("hi") == "hello"
     assert len(calls) == 2
+
+
+def test_read_timeout_is_not_retried():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(LLMError, match="timed out"):
+        make(handler).complete("hi")
+    assert len(calls) == 1
 
 
 def test_key_is_absent_from_client_repr_and_error_reprs(caplog):

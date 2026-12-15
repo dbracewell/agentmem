@@ -107,8 +107,12 @@ class OpenAICompatibleClient:
             try:
                 status, data = self._post(body)
                 break
-            except httpx.TimeoutException:
-                if attempt < _RETRIES:
+            except httpx.TimeoutException as error:
+                # Only retry when the request was never sent: after a read or write timeout the
+                # server may still be generating, and a retry would double the work.
+                if attempt < _RETRIES and isinstance(
+                    error, httpx.ConnectTimeout | httpx.PoolTimeout
+                ):
                     time.sleep(_BACKOFF_SECONDS * (attempt + 1))
                     continue
                 raise LLMError("the model request timed out") from None
