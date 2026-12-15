@@ -168,6 +168,47 @@ def test_the_manifest_records_the_configuration_the_run_used(offline, tmp_path):
     assert manifest["git_sha"]
 
 
+def test_the_vector_rag_baseline_answers_from_the_fixture_chunks(monkeypatch, tmp_path, config):
+    prompts: list[str] = []
+
+    class RecordingLLM:
+        model_id = "record"
+
+        def complete(self, prompt, *, max_tokens=None):
+            prompts.append(prompt)
+            return "Porto"
+
+    monkeypatch.setattr(harness, "OpenAICompatibleClient", lambda settings: RecordingLLM())
+    monkeypatch.setattr(harness, "create_judge", lambda settings: FakeJudge())
+    out = tmp_path / "out"
+
+    code = main(
+        [
+            "eval",
+            "longmemeval",
+            "--config",
+            str(config),
+            "--data",
+            str(FIXTURE),
+            "--limit",
+            "1",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+
+    assert len(prompts) == 1
+    assert "Where does the user live?" in prompts[0]
+    assert "I moved to Porto." in prompts[0]
+    row = _rows(out)[0]
+    assert (row["item_id"], row["prediction"], row["verdict"]) == (
+        "ku1",
+        "Porto",
+        "correct",
+    )
+
+
 def test_the_global_config_option_selects_the_config_too(offline, tmp_path, config, monkeypatch):
     workdir = tmp_path / "work"
     workdir.mkdir()
