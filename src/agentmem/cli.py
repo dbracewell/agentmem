@@ -24,6 +24,7 @@ from agentmem.engine import MemoryEngine
 from agentmem.eval import harness
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
+from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.llm.base import LLMError
 from agentmem.logging import configure_logging
@@ -70,6 +71,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--db", metavar="PATH", help="database file (overrides the config)")
 
+    parser.add_argument(
+        "--disable-gardener", action="store_true", default=None, help="run no Gardener jobs"
+    )
+
     commands = parser.add_subparsers(title="commands", metavar="COMMAND")
     init = commands.add_parser("init", help="create the database and a default config file")
     init.set_defaults(run=_init)
@@ -91,7 +96,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
     )
     evaluate.set_defaults(run=_eval)
+    garden = commands.add_parser("garden", help="run the Gardener jobs")
+    garden.add_argument(
+        "--job", action="append", metavar="NAME", help=f"job to run (repeatable): {_job_help()}"
+    )
+    garden.add_argument("--once", action="store_true", help="run once and exit (the default)")
+    garden.set_defaults(run=_garden)
     return parser
+
+
+def _job_help() -> str:
+    return ", ".join(job_names())
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -125,11 +140,12 @@ def _init(args: argparse.Namespace) -> int:
 
 def _ingest(args: argparse.Namespace) -> int:
     total_failed = False
+    config = args.config or DEFAULT_CONFIG_FILE
     with MemoryEngine.open(_load(args)) as engine:
         for path in args.paths:
             try:
-                report = engine.ingest_path(path)
-            except FileNotFoundError as error:
+                report = engine.ingest_path(path, skip=[config])
+            except (OSError, ValueError) as error:
                 _error(str(error))
                 total_failed = True
                 continue
@@ -191,8 +207,37 @@ def _eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _garden(args: argparse.Namespace) -> int:
+    names = args.job
+    unknown = unknown_jobs(names or [])
+    if unknown:
+        print(
+            f"agentmem: error: unknown job {_printable(', '.join(unknown))}; "
+            f"choose from {_job_help()}",
+            file=sys.stderr,
+        )
+        return 2
+    settings = _load(args)
+    if settings.ablation.disable_gardener:
+        print("gardener is disabled: no jobs run")
+        return 0
+    failed = False
+    with MemoryEngine.open(settings) as engine:
+        for run in engine.run_gardener_once(names).runs:
+            if run.error:
+                failed = True
+                print(f"{run.job}: FAILED: {_printable(run.error)}")
+            else:
+                stats = ", ".join(f"{k}={v}" for k, v in sorted(run.stats.items()))
+                print(f"{run.job}: ok ({_printable(stats)})")
+    return 1 if failed else 0
+
+
 def _load(args: argparse.Namespace) -> Settings:
-    return load_settings(args.config, overrides={"db_path": args.db})
+    overrides: dict[str, object] = {"db_path": args.db}
+    if args.disable_gardener:
+        overrides["ablation"] = {"disable_gardener": True}
+    return load_settings(args.config, overrides=overrides)
 
 
 def _write_config(path: Path, db_path: str | None) -> bool:

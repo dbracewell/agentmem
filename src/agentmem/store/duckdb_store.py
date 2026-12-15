@@ -19,6 +19,7 @@ import numpy as np
 from agentmem.clock import Clock, SystemClock
 from agentmem.config import EmbeddingSettings, RunManifest
 from agentmem.models import (
+    AliasSource,
     Chunk,
     Claim,
     ClaimLink,
@@ -465,6 +466,21 @@ class DuckDBStore:
                 [alias.entity_id, alias.alias, norm, alias.source.value, alias.added_at],
             )
 
+    def remove_merge_alias(self, entity_id: str, norm_alias: str) -> bool:
+        norm = normalize_name(norm_alias)
+        with self._transaction() as cursor:
+            if not self._rows(
+                "SELECT 1 FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? "
+                "AND source = ?",
+                [entity_id, norm, AliasSource.MERGE.value],
+            ):
+                return False
+            cursor.execute(
+                "DELETE FROM entity_aliases WHERE entity_id = ? AND norm_alias = ? AND source = ?",
+                [entity_id, norm, AliasSource.MERGE.value],
+            )
+            return True
+
     def list_aliases(self, entity_id: str) -> list[EntityAlias]:
         rows = self._rows(
             f"SELECT * FROM entity_aliases WHERE entity_id IN ({temporal.ENTITY_GROUP}) "  # noqa: S608 - constant SQL
@@ -636,7 +652,23 @@ class DuckDBStore:
                         tx_from=linked_at,
                     )
                 )
-        return [TimelineEntry(claim, tuple(links[version])) for version, claim in claims.items()]
+        by_id = {claim.claim_id: claim for claim in claims.values()}
+
+        def holds(source: Claim, link: ClaimLink) -> bool:
+            # Links cannot be retired, so drop those that no longer describe the chain: the
+            # source is not superseded, or the target is gone or does not come after it.
+            target = by_id.get(link.to_claim_id)
+            return (
+                source.status is ClaimStatus.SUPERSEDED
+                and target is not None
+                and target.status in (ClaimStatus.ACTIVE, ClaimStatus.SUPERSEDED)
+                and target.valid_from >= source.valid_from
+            )
+
+        return [
+            TimelineEntry(claim, tuple(link for link in links[version] if holds(claim, link)))
+            for version, claim in claims.items()
+        ]
 
     # --- provenance and links ------------------------------------------------
 

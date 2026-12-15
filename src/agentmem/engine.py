@@ -14,9 +14,10 @@ from agentmem.config import DEFAULT_CONFIG_FILE, Settings, build_manifest
 from agentmem.embed.base import Embedder
 from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
-from agentmem.extract.predicates import PredicateRegistry
+from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
 from agentmem.gardener.contradictions import ContradictionResolver
+from agentmem.gardener.jobs import JobContext, run_jobs
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import (
     ClaimExtractionStep,
@@ -29,8 +30,10 @@ from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import (
     Claim,
     ClaimLink,
+    ClaimStatus,
     ClaimView,
     Entity,
+    GardenerReport,
     GraphStats,
     IngestError,
     IngestReport,
@@ -118,30 +121,44 @@ class MemoryEngine:
         return engine
 
     def ingest_path(
-        self, path: str | os.PathLike[str], *, follow_symlinks: bool = True
+        self,
+        path: str | os.PathLike[str],
+        *,
+        skip: Sequence[str | os.PathLike[str]] = (),
+        follow_symlinks: bool = True,
     ) -> IngestReport:
         """Ingest a file, or every supported file under a directory, if it changed.
 
         An explicit file path that is a symlink is followed unless ``follow_symlinks`` is False
         (the watcher passes False). Directory scans never follow symlinks.
 
-        A directory scan skips hidden entries, symbolic links, dependency caches and
-        ``agentmem.toml`` (it may hold API keys). Failures of single files are in the report's
-        ``errors``. Raise ``FileNotFoundError`` if ``path`` does not exist, and
-        ``EmbedderError`` if the embedding model cannot be loaded.
+        A directory scan skips hidden entries, symbolic links, dependency caches,
+        ``agentmem.toml`` and the files in ``skip`` such as a custom config file (it may hold
+        API keys). Failures of single files are in the report's ``errors``. Raise
+        ``FileNotFoundError`` if ``path`` does not exist, ``ValueError`` if a ``~user`` in it
+        is unknown, and ``EmbedderError`` if the embedding model cannot be loaded.
         """
         target = _absolute(path)
+        skipped = set()
+        for item in skip:
+            try:
+                skipped.add(os.path.realpath(_absolute(item)))
+            except ValueError:
+                continue
         if not os.path.exists(target):
             raise FileNotFoundError(f"no such file or directory: {target}")
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
-            return self._ingest_target(target, follow_symlinks)
+            return self._ingest_target(target, follow_symlinks, skipped)
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
 
-    def _ingest_target(self, target: str, follow_symlinks: bool = True) -> IngestReport:
+    def _ingest_target(
+        self, target: str, follow_symlinks: bool = True, skipped: set[str] | None = None
+    ) -> IngestReport:
+        skipped = skipped or set()
         if not os.path.isdir(target):
             return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
@@ -166,6 +183,8 @@ class MemoryEngine:
                 file = Path(folder, name)
                 if name.startswith(".") or name == DEFAULT_CONFIG_FILE or detect_kind(file) is None:
                     continue
+                if skipped and os.path.realpath(file) in skipped:
+                    continue
                 if file.is_symlink():
                     # It could point anywhere, for example at a private key.
                     logger.info("skipping symbolic link %r", str(file))
@@ -182,6 +201,10 @@ class MemoryEngine:
         for document in self._store.list_current_documents():
             if document.path == target or document.path.startswith(prefix):
                 add_report(report, self._pipeline.delete_file(document.path))
+        if report.claims_retracted:
+            # A retracted successor must hand its place back to the claim it had closed.
+            # Multi-valued keys have no successors, so they are left for the Gardener sweep.
+            self._resolve_contradictions(single_valued_only=True)
         return report
 
     def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
@@ -238,12 +261,22 @@ class MemoryEngine:
         entity = self._store.get_canonical_entity(entity_id)
         return entity.name if entity else entity_id
 
+    def _link_holds(self, claim: Claim, link: ClaimLink) -> bool:
+        """Whether a ``SUPERSEDED_BY`` link still describes the chain (links are never retired)."""
+        target = self._store.get_claim(link.to_claim_id)
+        return (
+            claim.status is ClaimStatus.SUPERSEDED
+            and target is not None
+            and target.status in (ClaimStatus.ACTIVE, ClaimStatus.SUPERSEDED)
+            and target.valid_from >= claim.valid_from
+        )
+
     def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
         if links is None:
             links = [
                 link
                 for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
-                if link.from_claim_id == claim.claim_id
+                if link.from_claim_id == claim.claim_id and self._link_holds(claim, link)
             ]
         if claim.object_entity_id is not None:
             obj = self._entity_name(claim.object_entity_id)
@@ -279,10 +312,16 @@ class MemoryEngine:
             provenance=provenance,
         )
 
-    def _resolve_contradictions(self) -> None:
+    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> None:
         """Resolve the keys of the claims written since the last resolution."""
         try:
             keys = self._store.list_unconsolidated_keys()
+            if single_valued_only:
+                keys = [
+                    key
+                    for key in keys
+                    if self._predicates.cardinality(key.predicate) is Cardinality.SINGLE
+                ]
             if keys:
                 ContradictionResolver(
                     self._store,
@@ -292,6 +331,13 @@ class MemoryEngine:
         except Exception:
             # The Gardener sweep picks the keys up again, as they stay unconsolidated.
             logger.exception("inline contradiction resolution failed")
+
+    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
+        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
+
+        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
+        """
+        return run_jobs(JobContext(self._store, self.settings, self._predicates), jobs)
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""
@@ -328,4 +374,8 @@ class _LazyEmbedder:
 
 
 def _absolute(path: str | os.PathLike[str]) -> str:
-    return os.path.abspath(Path(path).expanduser())
+    """Make ``path`` absolute. Raise ``ValueError`` if a ``~user`` cannot be expanded."""
+    try:
+        return os.path.abspath(Path(path).expanduser())
+    except RuntimeError as error:
+        raise ValueError(f"cannot expand the home directory in {str(path)!r}") from error
