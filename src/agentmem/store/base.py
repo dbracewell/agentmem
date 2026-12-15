@@ -13,6 +13,7 @@ from agentmem.models import (
     Chunk,
     Claim,
     ClaimLink,
+    Community,
     Document,
     Entity,
     EntityAlias,
@@ -20,6 +21,7 @@ from agentmem.models import (
     GraphStats,
     IngestLogEntry,
     LinkKind,
+    MergeRecord,
     Model,
     Provenance,
     Source,
@@ -62,6 +64,13 @@ class EntityHit(NamedTuple):
     """A canonical entity found by vector search; ``score`` is that of its closest member."""
 
     entity: Entity
+    score: float
+
+
+class CommunityHit(NamedTuple):
+    """A community found by vector search; ``score`` is its cosine similarity to the query."""
+
+    community: Community
     score: float
 
 
@@ -340,3 +349,89 @@ class Store(Protocol):
     def add_run(self, manifest: RunManifest) -> None: ...
 
     def get_run(self, run_id: str) -> RunManifest | None: ...
+
+    def insert_run_manifest(self, manifest: RunManifest) -> None:
+        """Record which configuration and flags a run used; same as ``add_run``.
+
+        A ``run_id`` that is already stored raises ``StoreError``.
+        """
+        ...
+
+    def list_runs(self, *, limit: int | None = None) -> list[RunManifest]:
+        """Run manifests, newest first."""
+        ...
+
+    def start_run(self, job: str) -> GardenerRun:
+        """Store and return a new Gardener run of ``job`` that started now and is unfinished."""
+        ...
+
+    def finish_run(
+        self, run_id: str, stats: Mapping[str, Any] | None = None, error: str | None = None
+    ) -> GardenerRun:
+        """Set ``finished_at`` to now, store ``stats`` and ``error``, and return the run.
+
+        Raise ``StoreError`` for an unknown or already finished run.
+        """
+        ...
+
+    # --- merges (ADR-0002) ---------------------------------------------------
+
+    def insert_merge(self, merge: MergeRecord) -> None:
+        """Record a merge. It does not change any entity; see ``set_canonical``."""
+        ...
+
+    def get_merge(self, merge_id: str) -> MergeRecord | None: ...
+
+    def list_merges(
+        self, *, include_undone: bool = True, limit: int | None = None
+    ) -> list[MergeRecord]:
+        """Merges, newest first; without ``include_undone`` only those not undone."""
+        ...
+
+    def mark_merge_undone(self, merge_id: str) -> MergeRecord:
+        """Set ``undone_at`` to now and return the merge.
+
+        Raise ``StoreError`` for an unknown or already undone merge.
+        """
+        ...
+
+    def set_canonical(self, entity_id: str, canonical_id: str) -> list[Entity]:
+        """Point ``entity_id`` and everything merged into it at the entity ``canonical_id`` is.
+
+        ``canonical_id`` is flattened to its own canonical entity, so chains never form;
+        ``entity_id`` gets ``merged_into`` set. Merging a group into one of its own members
+        raises ``StoreError``. If ``canonical_id`` is ``entity_id`` itself, only that entity is
+        restored to be its own canonical entity (an undo) and ``merged_into`` is cleared.
+        Claims are never touched. Return the entities whose row changed.
+        """
+        ...
+
+    # --- communities ---------------------------------------------------------
+
+    def upsert_community(self, community: Community) -> None:
+        """Insert the community, or replace it if its ``community_id`` is already stored."""
+        ...
+
+    def list_communities(self, *, level: int | None = None) -> list[Community]:
+        """Communities (of one ``level`` if given) by level and ``community_id``."""
+        ...
+
+    def search_communities(
+        self, vec: Sequence[float], k: int, *, level: int | None = None
+    ) -> list[CommunityHit]:
+        """The ``k`` communities whose embedding is most similar to ``vec``, best first.
+
+        The same rules as for ``search_chunks`` apply to ``vec`` and ``k``.
+        """
+        ...
+
+    # --- ablation only -------------------------------------------------------
+
+    def overwrite_claim_in_place(self, version_id: str, changes: Mapping[str, Any]) -> Claim:
+        """UPDATE a claim version's content in place, losing the old value.
+
+        ABLATION ONLY: this is the one destructive write, used by ``--overwrite-only`` (F-12).
+        Every other writer adds or closes versions (ADR-0002). The keys ``version_id``,
+        ``claim_id``, ``tx_from`` and ``tx_to`` cannot change. Return the updated row.
+        """
+        ...
