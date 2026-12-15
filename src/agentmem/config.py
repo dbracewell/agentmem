@@ -297,6 +297,10 @@ def _check_implicit_file(
     ``above`` holds the layers over the file, and ``settings`` the validated result.
     """
     problems = []
+    if "cache_dir" in _table(file_data, "embedding") and "cache_dir" not in _table(
+        above, "embedding"
+    ):
+        problems.append("  embedding.cache_dir is set")
     # Validation only saw the merged data: a higher layer may have replaced or nulled any
     # table, so the file's own values need not have the expected types.
     for name, table in _table(file_data, "models").items():

@@ -19,8 +19,10 @@ CALLS: list[dict] = []
 class FakeTextEmbedding:
     fail = False
 
-    def __init__(self, model_name, cache_dir=None):
-        CALLS.append({"model_name": model_name, "cache_dir": cache_dir})
+    def __init__(self, model_name, cache_dir=None, local_files_only=False):
+        CALLS.append(
+            {"model_name": model_name, "cache_dir": cache_dir, "local_files_only": local_files_only}
+        )
         if FakeTextEmbedding.fail:
             raise RuntimeError("not in cache")
 
@@ -67,6 +69,46 @@ def test_offline_without_cached_model_is_a_clear_error(tmp_path, monkeypatch):
 
     with pytest.raises(EmbedderError, match="not cached.*HF_HUB_OFFLINE=1"):
         FastEmbedEmbedder("BAAI/bge-small-en-v1.5", tmp_path / "c")
+
+    assert CALLS[0]["local_files_only"] is True
+
+
+def test_online_does_not_force_local_files(tmp_path):
+    FastEmbedEmbedder("BAAI/bge-small-en-v1.5", tmp_path / "c")
+
+    assert CALLS[0]["local_files_only"] is False
+
+
+def test_symlinked_cache_dir_is_refused(tmp_path):
+    target = tmp_path / "real"
+    target.mkdir(mode=0o755)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+
+    with pytest.raises(EmbedderError, match="symbolic link"):
+        FastEmbedEmbedder("BAAI/bge-small-en-v1.5", link)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+def test_default_and_empty_cache_dir_in_the_embedder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    FastEmbedEmbedder("BAAI/bge-small-en-v1.5")
+
+    assert CALLS[0]["cache_dir"] == str(tmp_path / ".cache" / "agentmem")
+    with pytest.raises(EmbedderError, match="must not be empty"):
+        FastEmbedEmbedder("BAAI/bge-small-en-v1.5", "")
+
+
+def test_implicit_config_cannot_set_cache_dir(tmp_path, monkeypatch):
+    (tmp_path / "agentmem.toml").write_text('[embedding]\ncache_dir = "~"\n')
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ConfigError, match="embedding.cache_dir"):
+        load_settings()
+
+    assert load_settings(tmp_path / "agentmem.toml").embedding.cache_dir == Path.home()
 
 
 def test_unreadable_cache_dir_is_an_embedder_error(tmp_path):

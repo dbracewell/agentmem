@@ -13,6 +13,27 @@ import numpy as np
 from agentmem.embed.base import EmbedderError, normalize_rows
 
 
+def _private_directory(directory: Path) -> Path:
+    """Create ``directory`` (owner-only on POSIX); refuse a symlink or another user's directory."""
+    try:
+        if directory.is_symlink():
+            raise OSError(f"{directory} is a symbolic link")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix":
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_uid != os.getuid():
+                    raise OSError(f"{directory} is owned by another user")
+                os.fchmod(fd, 0o700)
+            finally:
+                os.close(fd)
+    except OSError as error:
+        raise EmbedderError(
+            f"cannot create the embedding cache directory {directory}: {error}"
+        ) from error
+    return directory
+
+
 class FastEmbedEmbedder:
     def __init__(self, model: str, cache_dir: str | os.PathLike[str] | None = None) -> None:
         try:
@@ -31,24 +52,20 @@ class FastEmbedEmbedder:
             raise EmbedderError(f"fastembed does not support the embedding model {model!r}")
         self._dim = int(dims[model.lower()])
         self._model_id = model
-        kwargs: dict[str, str] = {}
-        if cache_dir is not None:
-            directory = Path(cache_dir).expanduser()
-            try:
-                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                if os.name == "posix":
-                    directory.chmod(0o700)
-            except OSError as error:
-                raise EmbedderError(
-                    f"cannot create the embedding cache directory {directory}: {error}"
-                ) from error
-            kwargs["cache_dir"] = str(directory)
+        if cache_dir is None:
+            cache_dir = Path.home() / ".cache" / "agentmem"
+        if not str(cache_dir).strip():
+            raise EmbedderError("the embedding cache directory must not be empty")
+        directory = _private_directory(Path(cache_dir).expanduser())
+        kwargs: dict[str, object] = {"cache_dir": str(directory)}
         offline = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
+        if offline:
+            kwargs["local_files_only"] = True
         try:
             self._model = TextEmbedding(model_name=model, **kwargs)
         except Exception as error:  # fastembed raises various types for download failures
             if offline:
-                where = kwargs.get("cache_dir", "the default cache")
+                where = kwargs["cache_dir"]
                 raise EmbedderError(
                     f"embedding model {model!r} is not cached in {where} and HF_HUB_OFFLINE=1 "
                     f"forbids downloading it: unset HF_HUB_OFFLINE once to fetch it ({error})"
