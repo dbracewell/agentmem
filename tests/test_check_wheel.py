@@ -1,4 +1,6 @@
 import importlib.util
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -68,3 +70,24 @@ def test_real_source_lists_known_data() -> None:
     expected = check_wheel.expected_files(check_wheel.DEFAULT_SOURCE)
     assert "agentmem/extract/predicates.toml" in expected
     assert "agentmem/store/migrations/0001_init.sql" in expected
+
+
+@pytest.mark.parametrize(
+    ("wheel_files", "expected_code"),
+    [
+        (FILES, 0),
+        (FILES[1:], 1),
+        (FILES[:2], 1),
+    ],
+)
+def test_cli_exit_code(
+    tmp_path: Path, source: Path, wheel_files: list[str], expected_code: int
+) -> None:
+    wheel = make_wheel(tmp_path, wheel_files)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(wheel), "--source", str(source)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_code
