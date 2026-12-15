@@ -40,6 +40,7 @@ def text_of(error):
         "http://10.0.0.5:8000/v1",
         "http://0.0.0.0:8000/v1",
         "http://[::]:8000/v1",
+        "http://[::ffff:10.0.0.1]:8000/v1",
         "http://localhost.example.com/v1",
         "HTTP://EXAMPLE.COM/v1",
     ],
@@ -300,6 +301,7 @@ def test_http_error_with_key_in_message_does_not_leak_key(caplog):
         ("http://127.0.0.2:9000/v1", False),
         ("http://[::ffff:127.0.0.1]:9000/v1", False),
         ("http://localhost:9000/v1", False),
+        ("http://[::ffff:10.0.0.1]:9000/v1", True),
         ("http://example.com/v1", True),
     ],
 )
@@ -343,3 +345,53 @@ def test_key_is_absent_from_client_repr_and_error_reprs(caplog):
     assert KEY not in repr(llm)
     assert KEY not in repr(llm._http.headers)
     assert KEY not in caplog.text
+
+
+def test_non_ascii_digit_content_length_falls_back_to_streaming_cap(monkeypatch):
+    # Wire byte 0xb2 decodes as '²' (latin-1): str.isdigit() is True, but int() raises ValueError.
+    payload = json.dumps(OK).encode()
+    headers = [(b"content-length", b"\xb2")]
+
+    llm = make(lambda r: httpx.Response(200, headers=headers, content=payload))
+    assert llm.complete("hi") == "hello"
+
+    monkeypatch.setattr(openai_compat, "_MAX_RESPONSE_BYTES", len(payload) - 1)
+    llm_capped = make(lambda r: httpx.Response(200, headers=headers, content=payload))
+    with pytest.raises(LLMError, match="size limit"):
+        llm_capped.complete("hi")
+
+
+def test_mid_stream_read_timeout_is_not_retried_and_does_not_leak_key(caplog):
+    caplog.set_level(logging.DEBUG)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+
+        def body():
+            yield b'{"choices": ['
+            raise httpx.ReadTimeout(f"stalled with Bearer {KEY}", request=request)
+
+        return httpx.Response(200, content=body())
+
+    llm = make(handler, api_key=KEY)
+    with pytest.raises(LLMError, match="timed out") as caught:
+        llm.complete("hi")
+    assert len(calls) == 1
+    assert KEY not in text_of(caught.value)
+    assert KEY not in caplog.text
+
+
+def test_error_response_body_is_not_read():
+    produced = []
+
+    def body():
+        produced.append(1)
+        yield b"x" * 100
+
+    llm = make(
+        lambda r: httpx.Response(302, headers={"location": "https://evil.example"}, content=body())
+    )
+    with pytest.raises(LLMError, match="302"):
+        llm.complete("hi")
+    assert produced == []
