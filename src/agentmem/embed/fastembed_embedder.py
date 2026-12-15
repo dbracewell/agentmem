@@ -4,7 +4,9 @@
 works without it. It downloads a model on first use and runs from its cache afterwards.
 """
 
+import os
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 
@@ -12,7 +14,7 @@ from agentmem.embed.base import EmbedderError, normalize_rows
 
 
 class FastEmbedEmbedder:
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, cache_dir: str | os.PathLike[str] | None = None) -> None:
         try:
             from fastembed import TextEmbedding
         except ImportError as error:
@@ -29,9 +31,28 @@ class FastEmbedEmbedder:
             raise EmbedderError(f"fastembed does not support the embedding model {model!r}")
         self._dim = int(dims[model.lower()])
         self._model_id = model
+        kwargs: dict[str, str] = {}
+        if cache_dir is not None:
+            directory = Path(cache_dir).expanduser()
+            try:
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if os.name == "posix":
+                    directory.chmod(0o700)
+            except OSError as error:
+                raise EmbedderError(
+                    f"cannot create the embedding cache directory {directory}: {error}"
+                ) from error
+            kwargs["cache_dir"] = str(directory)
+        offline = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
         try:
-            self._model = TextEmbedding(model_name=model)
+            self._model = TextEmbedding(model_name=model, **kwargs)
         except Exception as error:  # fastembed raises various types for download failures
+            if offline:
+                where = kwargs.get("cache_dir", "the default cache")
+                raise EmbedderError(
+                    f"embedding model {model!r} is not cached in {where} and HF_HUB_OFFLINE=1 "
+                    f"forbids downloading it: unset HF_HUB_OFFLINE once to fetch it ({error})"
+                ) from error
             raise EmbedderError(
                 f"cannot load embedding model {model!r} (the first use downloads it): {error}"
             ) from error

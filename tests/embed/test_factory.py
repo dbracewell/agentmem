@@ -15,8 +15,9 @@ from agentmem.embed.hashing import HashingEmbedder
 class FakeTextEmbedding:
     """Stands in for ``fastembed.TextEmbedding``, so no model is downloaded."""
 
-    def __init__(self, model_name):
+    def __init__(self, model_name, cache_dir=None):
         self.model_name = model_name
+        self.cache_dir = cache_dir
 
     @staticmethod
     def list_supported_models():
@@ -118,7 +119,7 @@ def test_dim_must_match_the_model(fake_fastembed):
 
 
 def test_model_load_failure(fake_fastembed, monkeypatch):
-    def fail(self, model_name):
+    def fail(self, model_name, cache_dir=None):
         raise ValueError("no network")
 
     monkeypatch.setattr(FakeTextEmbedding, "__init__", fail)
