@@ -73,7 +73,10 @@ def unknown_jobs(names: Sequence[str]) -> list[str]:
 def contradiction_sweep(ctx: JobContext) -> dict[str, Any]:
     """Resolve the contradictions of every claim that is not ``consolidated`` yet."""
     resolver = ContradictionResolver(
-        ctx.store, ctx.predicates, review_margin=ctx.settings.gardener.review_margin
+        ctx.store,
+        ctx.predicates,
+        review_margin=ctx.settings.gardener.review_margin,
+        overwrite_only=ctx.settings.ablation.overwrite_only,
     )
     totals = {"keys": 0, "batches": 0, "corroborated": 0, "superseded": 0, "flagged": 0}
     seen: set[ClaimKey] = set()
