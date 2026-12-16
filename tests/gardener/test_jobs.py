@@ -29,9 +29,14 @@ def test_sweep_is_registered_first():
 def test_run_once_writes_one_row_per_job(engine, extra_jobs):
     register(Job("second", lambda ctx: {"n": 3}))
     report = engine.run_gardener_once()
-    assert [run.job for run in report.runs] == [CONTRADICTION_SWEEP, "dedup", "second"]
+    assert [run.job for run in report.runs] == [
+        CONTRADICTION_SWEEP,
+        "dedup",
+        "communities",
+        "second",
+    ]
     rows = engine._store.list_gardener_runs()
-    assert len(rows) == 3
+    assert len(rows) == 4
     assert all(row.finished_at and row.error is None for row in rows)
     assert {row.job: row.stats.get("n") for row in rows}["second"] == 3
     assert report.runs[0].stats["keys"] == 0
@@ -47,7 +52,7 @@ def test_failing_job_is_logged_and_others_run(engine, extra_jobs):
     by_job = {run.job: run for run in report.runs}
     assert by_job["boom"].error == "RuntimeError: kaput"
     assert by_job["after"].error is None and by_job["after"].stats["ok"] == 1
-    assert len(engine._store.list_gardener_runs()) == 4
+    assert len(engine._store.list_gardener_runs()) == 5
 
 
 def test_selected_jobs_only_and_unknown_raises(engine):

@@ -34,9 +34,9 @@ def test_interval_trigger(parts, fixed_clock):
     store, gardener = parts
     assert gardener.tick() is None
     fixed_clock.advance(timedelta(seconds=100))
-    assert len(gardener.tick().runs) == 2  # contradiction_sweep and dedup
+    assert len(gardener.tick().runs) == 3  # contradiction_sweep, dedup and communities
     assert gardener.tick() is None
-    assert len(store.list_gardener_runs()) == 2
+    assert len(store.list_gardener_runs()) == 3
 
 
 def test_idle_trigger_needs_activity_then_quiet(parts, fixed_clock):
