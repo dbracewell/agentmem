@@ -5,7 +5,7 @@ import os
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import numpy as np
 
@@ -19,6 +19,8 @@ from agentmem.extract.resolver import EntityResolver
 from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.gardener.jobs import JobContext, run_jobs
+from agentmem.ids import new_id
+from agentmem.ingest.hashing import text_hash
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import (
     ClaimExtractionStep,
@@ -29,10 +31,12 @@ from agentmem.ingest.pipeline import (
 )
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import (
+    Chunk,
     Claim,
     ClaimLink,
     ClaimStatus,
     ClaimView,
+    Document,
     Entity,
     GardenerReport,
     GraphStats,
@@ -40,9 +44,14 @@ from agentmem.models import (
     IngestReport,
     LinkKind,
     MergeRecord,
+    ObservationResult,
     ProvenanceView,
+    SearchResult,
+    Source,
+    SourceKind,
     Timeline,
 )
+from agentmem.query.retrieval import HybridRetriever
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
@@ -67,12 +76,15 @@ class MemoryEngine:
         self._store = store
         self._embedder = embedder
         self._router = router
+        self._clock = clock
         self._predicates = PredicateRegistry.load()
+        self._observer: ClaimExtractionStep | None = None
+        self._retriever = HybridRetriever(store, embedder)
         step: ExtractStep = no_extraction
         if router is None:
             logger.info("no model router: claims are not extracted")
         else:
-            step = ClaimExtractionStep(
+            step = self._observer = ClaimExtractionStep(
                 store,
                 ClaimExtractor(
                     router.client(TaskClass.EXTRACTION),
@@ -209,6 +221,93 @@ class MemoryEngine:
             self._resolve_contradictions(single_valued_only=True)
         return report
 
+    def add_observation(
+        self,
+        text: str,
+        *,
+        source: str = "agent",
+        observed_at: datetime | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> ObservationResult:
+        """Record a note from an agent and extract its claims like an ingested file.
+
+        The text is data: it is size-capped and delimited in the prompt. Claims without a date
+        of their own are valid from ``observed_at`` (default: now). Raise ``ValueError`` for
+        an empty or too long text, a naive ``observed_at`` or an empty ``source``; nothing is
+        written then.
+        """
+        if not text.strip():
+            raise ValueError("text must not be empty")
+        limit = self.settings.max_observation_chars
+        if len(text) > limit:
+            raise ValueError(f"text is longer than {limit} characters")
+        if not source.strip():
+            raise ValueError("source must not be empty")
+        if observed_at is not None and observed_at.tzinfo is None:
+            raise ValueError("observed_at must be timezone-aware")
+
+        now = self._clock.now()
+        vector = self._embedder.embed([text])[0]
+        chunk = Chunk(
+            ord=0,
+            text=text,
+            text_hash=text_hash(text),
+            start_offset=0,
+            end_offset=len(text),
+            embedding=[float(x) for x in vector],
+        )
+        result = ObservationResult(observation_id=new_id("obs"))
+        with self._store.transaction():
+            known = [
+                s
+                for s in self._store.list_sources()
+                if s.kind is SourceKind.OBSERVATION and s.root_path == source
+            ]
+            if known:
+                source_id = known[0].source_id
+            else:
+                created = Source(root_path=source, kind=SourceKind.OBSERVATION, added_at=now)
+                self._store.add_source(created)
+                source_id = created.source_id
+            written = self._store.put_document(
+                Document(
+                    source_id=source_id,
+                    path=f"observation:{result.observation_id}",
+                    content_hash=text_hash(text),
+                    mtime=observed_at or now,
+                    tx_from=now,
+                    metadata={**(metadata or {}), "source": source},
+                ),
+                [chunk],
+            )
+        if self._observer is None:
+            return result
+        report = self._observer(written.document, written.chunks[0], observed_at)
+        result.claims_added = report.claims_added
+        result.entities_created = report.entities_created
+        result.claims_superseded = self._resolve_contradictions()
+        return result
+
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        as_of: datetime | None = None,
+        known_at: datetime | None = None,
+        mode: str | None = None,
+    ) -> SearchResult:
+        """Hybrid retrieval: snippets, entities and claims (current, or as of a time).
+
+        Raise ``ValueError`` for ``k < 1``, a naive time or an unknown ``mode``.
+        """
+        if mode not in (None, "hybrid"):
+            raise ValueError(f"unknown search mode {mode!r}")
+        for value in (as_of, known_at):
+            if value is not None and value.tzinfo is None:
+                raise ValueError("times must be timezone-aware")
+        return self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+
     def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
         """The claims that hold now for ``subject`` (a name or alias), optionally by predicate."""
         return [
@@ -314,8 +413,11 @@ class MemoryEngine:
             provenance=provenance,
         )
 
-    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> None:
-        """Resolve the keys of the claims written since the last resolution."""
+    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
+        """Resolve the keys of the claims written since the last resolution.
+
+        Return the number of claims that were superseded.
+        """
         try:
             keys = self._store.list_unconsolidated_keys()
             if single_valued_only:
@@ -325,14 +427,19 @@ class MemoryEngine:
                     if self._predicates.cardinality(key.predicate) is Cardinality.SINGLE
                 ]
             if keys:
-                ContradictionResolver(
-                    self._store,
-                    self._predicates,
-                    review_margin=self.settings.gardener.review_margin,
-                ).resolve(keys)
+                return (
+                    ContradictionResolver(
+                        self._store,
+                        self._predicates,
+                        review_margin=self.settings.gardener.review_margin,
+                    )
+                    .resolve(keys)
+                    .superseded
+                )
         except Exception:
             # The Gardener sweep picks the keys up again, as they stay unconsolidated.
             logger.exception("inline contradiction resolution failed")
+        return 0
 
     def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
         """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.

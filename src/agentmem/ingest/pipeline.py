@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from agentmem.clock import Clock, SystemClock
@@ -85,7 +86,13 @@ class ClaimExtractionStep:
         self._predicates = predicates
         self._clock = clock or SystemClock()
 
-    def __call__(self, document: Document, chunk: Chunk) -> IngestReport:
+    def __call__(
+        self, document: Document, chunk: Chunk, default_valid_from: datetime | None = None
+    ) -> IngestReport:
+        """Extract and write the claims of ``chunk``.
+
+        A claim without a date of its own is valid from ``default_valid_from`` (else now).
+        """
         result = self._extractor.extract(chunk)
         if result.error is not None:
             raise RuntimeError(result.error)
@@ -97,7 +104,7 @@ class ClaimExtractionStep:
             )
         for claim in result.claims:
             try:
-                self._write(document, chunk, claim, result.model_id, report)
+                self._write(document, chunk, claim, result.model_id, report, default_valid_from)
             except ValueError as error:
                 report.claims_rejected += 1
                 report.errors.append(IngestError(path=document.path, message=str(error)))
@@ -110,6 +117,7 @@ class ClaimExtractionStep:
         claim: ExtractedClaim,
         model_id: str,
         report: IngestReport,
+        default_valid_from: datetime | None = None,
     ) -> None:
         predicate = self._predicates.normalize(claim.predicate)
         anchor = parse_temporal_anchor(claim.temporal_anchor)
@@ -149,7 +157,7 @@ class ClaimExtractionStep:
             object_entity_id=object_id,
             object_literal=None if object_id else claim.object,
             object_norm=object_norm,
-            valid_from=anchor.value or now,
+            valid_from=anchor.value or default_valid_from or now,
             valid_from_precision=anchor.precision,
             tx_from=now,
             confidence=claim.confidence,
