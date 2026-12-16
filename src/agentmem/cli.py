@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from agentmem import __version__
@@ -29,7 +30,7 @@ from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.llm.base import LLMError
 from agentmem.logging import configure_logging
-from agentmem.models import IngestReport
+from agentmem.models import ClaimStatus, IngestReport
 from agentmem.store.base import StoreError
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,33 @@ def build_parser() -> argparse.ArgumentParser:
     undo = merge_commands.add_parser("undo", help="undo a merge")
     undo.add_argument("merge_id", metavar="MERGE_ID")
     undo.set_defaults(run=_merges_undo)
+    query = commands.add_parser("query", help="search the memory")
+    query.add_argument("text", metavar="TEXT")
+    query.add_argument("--as-of", type=_iso_time, metavar="ISO", help="claims valid at this time")
+    query.add_argument(
+        "--known-at", type=_iso_time, metavar="ISO", help="only what was recorded by this time"
+    )
+    query.add_argument("--debug", action="store_true", help="print the query type")
+    query.set_defaults(run=_query)
+    timeline = commands.add_parser("timeline", help="print the history of a subject")
+    timeline.add_argument("subject", metavar="SUBJECT")
+    timeline.add_argument("predicate", nargs="?", metavar="PREDICATE")
+    timeline.set_defaults(run=_timeline)
     return parser
+
+
+def _iso_time(value: str) -> datetime:
+    """An ISO 8601 date or datetime; without a zone it is UTC."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not an ISO 8601 date or datetime: {_printable(value[:40])!r}"
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _job_help() -> str:
@@ -263,6 +290,56 @@ def _merges_undo(args: argparse.Namespace) -> int:
             _error(str(error))
             return 1
     print(f"undid merge {_printable(record.merge_id)}: restored {len(record.loser_ids)} entities")
+    return 0
+
+
+def _query(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        result = engine.search(args.text, as_of=args.as_of, known_at=args.known_at)
+    if args.debug:
+        print(f"query type: {result.query_type}")
+    if not (result.snippets or result.claims):
+        print("no results")
+        return 0
+    if result.snippets:
+        print("snippets:")
+        for s in result.snippets:
+            text = " ".join(s.text.split())
+            if len(text) > 200:
+                text = text[:200] + "..."
+            print(f"  [{s.score:.3f}] {_printable(s.path)}: {_printable(text)}")
+    if result.claims:
+        print("claims:")
+        for c in result.claims:
+            until = f" until {c.valid_to.isoformat()}" if c.valid_to else ""
+            print(
+                f"  {_printable(c.subject)} {_printable(c.predicate)} {_printable(c.object)} "
+                f"(from {c.valid_from.isoformat()}{until}; confidence {c.confidence:.2f})"
+            )
+            for p in c.provenance:
+                print(f"    source: {_printable(p.path)}")
+    return 0
+
+
+def _timeline(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        result = engine.timeline(args.subject, args.predicate)
+    if result.canonical_name is None:
+        _error(f"subject not found: {_printable(args.subject)}")
+        return 1
+    print(f"{_printable(result.canonical_name)}")
+    if not result.entries:
+        print("no claims")
+        return 0
+    for c in sorted(result.entries, key=lambda e: (e.valid_from, e.tx_from)):
+        until = c.valid_to.isoformat() if c.valid_to else "now"
+        marker = f" [superseded by {c.superseded_by}]" if c.superseded_by else ""
+        if c.status != ClaimStatus.ACTIVE and not marker:
+            marker = f" [{c.status}]"
+        print(
+            f"{c.valid_from.isoformat()} .. {until}  {_printable(c.predicate)} = "
+            f"{_printable(c.object)}{marker}"
+        )
     return 0
 
 
