@@ -74,6 +74,7 @@ class MemoryEngine:
     ) -> None:
         self.settings = settings
         self._store = store
+        self._clock = clock
         self._embedder = embedder
         self._router = router
         self._clock = clock
@@ -446,7 +447,8 @@ class MemoryEngine:
 
         Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
         """
-        return run_jobs(JobContext(self._store, self.settings, self._predicates), jobs)
+        ctx = JobContext(self._store, self.settings, self._predicates, clock=self._clock)
+        return run_jobs(ctx, jobs)
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""

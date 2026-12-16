@@ -13,9 +13,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agentmem.clock import Clock, SystemClock
 from agentmem.config import Settings
 from agentmem.extract.predicates import PredicateRegistry
-from agentmem.gardener import dedup
+from agentmem.gardener import decay, dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.models import GardenerReport, GardenerRun
 from agentmem.store.base import ClaimKey, Store
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 CONTRADICTION_SWEEP = "contradiction_sweep"
 DEDUP = "dedup"
+DECAY = "decay"
 
 
 @dataclass
@@ -32,6 +34,7 @@ class JobContext:
     settings: Settings
     predicates: PredicateRegistry
     stop: threading.Event = field(default_factory=threading.Event)
+    clock: Clock = field(default_factory=SystemClock)
 
     @property
     def batch_size(self) -> int:
@@ -148,6 +151,27 @@ register(
         DEDUP,
         dedup_job,
         "merge duplicate entities (same type, close embedding and name)",
+    )
+)
+
+
+def decay_job(ctx: JobContext) -> dict[str, Any]:
+    """Archive claims whose decayed confidence fell below ``archive_below`` (off by default)."""
+    return decay.run(
+        ctx.store,
+        ctx.settings.decay,
+        ctx.clock,
+        ctx.batch_size,
+        ctx.stop,
+        ctx.yield_between_batches,
+    )
+
+
+register(
+    Job(
+        DECAY,
+        decay_job,
+        "archive unreferenced claims whose confidence decayed (disabled unless [decay] enabled)",
     )
 )
 
