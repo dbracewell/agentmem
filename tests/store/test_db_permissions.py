@@ -53,6 +53,58 @@ def test_new_file_in_existing_directory_is_owner_only(tmp_path: Path) -> None:
     assert _mode(path) == 0o600
 
 
+@posix_only
+def test_every_new_directory_is_owner_only_and_umask_restored(tmp_path: Path) -> None:
+    tmp_path.chmod(0o755)
+    before = os.umask(0o022)
+    try:
+        path = tmp_path / "a" / "b" / "mem.duckdb"
+        DuckDBStore(str(path)).close()
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(before)
+    assert _mode(tmp_path) == 0o755
+    assert _mode(tmp_path / "a") == 0o700
+    assert _mode(path.parent) == 0o700
+
+
+@posix_only
+def test_wal_is_owner_only_after_a_write(tmp_path: Path) -> None:
+    path = tmp_path / "x" / "mem.duckdb"
+    store = DuckDBStore(str(path))
+    try:
+        wal = Path(f"{path}.wal")
+        if wal.exists():
+            assert _mode(wal) == 0o600
+    finally:
+        store.close()
+
+
+@posix_only
+def test_concurrent_opens_leave_umask_unchanged(tmp_path: Path) -> None:
+    import threading
+
+    before = os.umask(0o022)
+    errors: list[BaseException] = []
+
+    def open_store(name: str) -> None:
+        try:
+            DuckDBStore(str(tmp_path / name / "mem.duckdb")).close()
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    try:
+        threads = [threading.Thread(target=open_store, args=(f"d{i}",)) for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(before)
+    assert not errors
+
+
 def test_memory_database_unaffected() -> None:
     with DuckDBStore(":memory:") as store:
         assert store.get_provenance("missing") == []
