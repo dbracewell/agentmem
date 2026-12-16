@@ -138,3 +138,24 @@ def test_observation_without_router_stores_text_only(fixed_clock, hashing_embedd
         result = plain.add_observation(TEXT)
         assert result.claims_added == 0
         assert plain.search("Alice Paris").snippets
+
+
+def test_observation_source_row_is_reused(engine, llm):
+    for obj in ("Paris", "Berlin"):
+        text = f"Alice lives in {obj}."
+        llm.queue({"claims": [claim(obj, text)]})
+        engine.add_observation(text)
+    assert [(s.root_path, s.kind.value) for s in engine._store.list_sources()] == [
+        ("agent", "observation")
+    ]
+    llm.queue({"claims": [claim("Lyon", "Alice lives in Lyon.")]})
+    engine.add_observation("Alice lives in Lyon.", source="chat")
+    assert sorted(s.root_path for s in engine._store.list_sources()) == ["agent", "chat"]
+
+
+def test_observation_document_records_the_source(engine, llm):
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    result = engine.add_observation(TEXT)
+    document = engine._store.get_current_document(f"observation:{result.observation_id}")
+    assert document is not None
+    assert document.metadata["source"] == "agent"

@@ -77,3 +77,9 @@ def test_invalid_date_exits_2(config, capsys, flag):
 
 def test_query_without_results_exits_0(config, capsys):
     assert main(["--config", config, "query", "zzzz qqqq"]) == 0
+
+
+def test_query_prints_the_provenance_of_a_claim(config, capsys):
+    assert main(["--config", config, "query", "where does Alice live"]) == 0
+    out = capsys.readouterr().out
+    assert "source: observation:" in out
