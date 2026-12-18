@@ -589,6 +589,16 @@ class DuckDBStore:
             [entity_id, predicate, predicate, include_history],
         )
 
+    def list_active_claims(
+        self, *, after: str | None = None, limit: int | None = None
+    ) -> list[Claim]:
+        sql = (
+            "SELECT * FROM claims WHERE tx_to IS NULL AND status = ? "
+            "AND (CAST(? AS TEXT) IS NULL OR version_id > ?) ORDER BY version_id"
+        )
+        parameters = [ClaimStatus.ACTIVE.value, after, after]
+        return [Claim.model_validate(row) for row in self._rows(*_limited(sql, parameters, limit))]
+
     def find_active(self, key: ClaimKey) -> list[Claim]:
         return self.query_current(key.subject_id, predicate=key.predicate)
 
