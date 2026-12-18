@@ -117,6 +117,40 @@ def test_answer_without_reset_opens_an_empty_store(system):
     assert system.answer("anything") == NO_ANSWER
 
 
+def test_two_runs_do_not_leak_into_each_other(system, llm):
+    """AC 1: after a reset, an answer sees only the facts of the second run."""
+    llm.queue(paris())
+    system.reset()
+    system.ingest(INPUTS[:1])
+    system.reset()
+    llm.queue(berlin())
+    system.ingest(INPUTS[1:])
+    llm.queue("Alice lives in Berlin.")
+    assert "Berlin" in system.answer("Where does Alice live?")
+    assert [f["object"] for f in prompt_data(llm)["facts"]] == ["Berlin"]
+
+
+def test_as_of_answer_text_holds_the_older_fact(system, llm):
+    """AC 3: the returned text, not only the prompt data, holds the older fact."""
+    llm.queue(paris(), berlin())
+    system.reset()
+    system.ingest(INPUTS)
+    llm.queue("Alice lived in Paris.")
+    assert "Paris" in system.answer("Where did Alice live?", BETWEEN)
+
+
+def test_ingest_honours_the_disable_gardener_ablation(llm, router, hashing_embedder):
+    """Ingesting still extracts claims; the Gardener jobs do not run."""
+    disabled = AgentMemSystem(
+        Settings(ablation={"disable_gardener": True}), hashing_embedder, router
+    )
+    llm.queue(paris())
+    disabled.ingest(INPUTS[:1])
+    assert disabled._engine.stats().claims > 0
+    assert disabled._engine.run_gardener_once().runs == []
+    disabled.close()
+
+
 def test_long_text_is_split_under_the_observation_limit(router, llm, hashing_embedder):
     created = AgentMemSystem(Settings(max_observation_chars=50), hashing_embedder, router)
     llm.queue(*[{"claims": []} for _ in range(10)])
