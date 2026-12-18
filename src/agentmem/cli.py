@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,6 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.set_defaults(run=_ingest)
     watch = commands.add_parser("watch", help="ingest the configured sources, then follow changes")
     watch.set_defaults(run=_watch)
+    serve = commands.add_parser(
+        "serve", help="run the MCP stdio server with the watcher and the Gardener"
+    )
+    serve.set_defaults(run=_serve)
     evaluate = commands.add_parser("eval", help="run a benchmark against the configured system")
     evaluate.add_argument("benchmark", metavar="BENCH", choices=sorted(harness.BENCHMARKS))
     evaluate.add_argument(
@@ -224,6 +229,51 @@ def _watch(args: argparse.Namespace) -> int:
         finally:
             watcher.stop()
     return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    """MCP on the main thread (stdout is its channel), the watcher and Gardener in threads."""
+    from agentmem.mcp_server import build_server
+
+    settings = _load(args)
+    with MemoryEngine.open(settings) as engine:
+        watcher: SourceWatcher | None = None
+        reconciler: threading.Thread | None = None
+        gardener = None if settings.ablation.disable_gardener else engine.gardener()
+        try:
+            if settings.sources:
+                watcher = SourceWatcher(
+                    engine, settings.sources, debounce_seconds=settings.ingest.debounce_seconds
+                )
+                watcher.start()
+                reconciler = threading.Thread(
+                    target=_reconcile, args=(watcher,), name="agentmem-reconcile", daemon=True
+                )
+                reconciler.start()
+            if gardener is not None:
+                gardener.start()
+            server = build_server(engine, max_observation_chars=settings.max_observation_chars)
+            server.run("stdio")
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if gardener is not None:
+                gardener.stop()
+            if watcher is not None:
+                watcher.stop()
+            if reconciler is not None:
+                reconciler.join(5.0)
+    return 0
+
+
+def _reconcile(watcher: SourceWatcher) -> None:
+    try:
+        report = watcher.reconcile()
+        logger.info(
+            "reconciled sources: %d ingested, %d errors", report.files_ingested, len(report.errors)
+        )
+    except Exception:
+        logger.exception("reconcile failed")
 
 
 def _eval(args: argparse.Namespace) -> int:
