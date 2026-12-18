@@ -71,13 +71,25 @@ def test_every_new_directory_is_owner_only_and_umask_restored(tmp_path: Path) ->
 @posix_only
 def test_wal_is_owner_only_after_a_write(tmp_path: Path) -> None:
     path = tmp_path / "x" / "mem.duckdb"
-    store = DuckDBStore(str(path))
+    before = os.umask(0o022)
     try:
+        store = DuckDBStore(str(path))
+        assert os.umask(0o022) == 0o022  # the open restored the umask
         wal = Path(f"{path}.wal")
-        if wal.exists():
+        try:
+            assert wal.is_file(), "the migrations should have written a WAL while open"
             assert _mode(wal) == 0o600
+            wal.chmod(0o666)  # simulate DuckDB leaving (or recreating) a loose WAL later
+            with store.transaction() as cursor:
+                cursor.execute("CREATE TABLE probe (i INTEGER)")
+                cursor.execute("INSERT INTO probe VALUES (1)")
+            assert wal.is_file()
+            assert _mode(wal) == 0o600, "the commit backstop must re-tighten the WAL"
+            assert os.umask(0o022) == 0o022
+        finally:
+            store.close()
     finally:
-        store.close()
+        os.umask(before)
 
 
 @posix_only
