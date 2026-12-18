@@ -19,17 +19,33 @@ MAX_CLAIMS_PER_CHUNK = 50
 _LINE_BREAKS = str.maketrans({"\n": " ", "\r": " ", "\t": " ", "\x0b": " ", "\x0c": " "})
 
 
-def _clean(value: str) -> str:
-    """Line breaks and tabs become spaces; NUL and other control characters are removed."""
+def clean_text(value: str, *, keep_line_breaks: bool = False) -> str:
+    """Control, format (zero-width, bidi) and separator characters are removed.
+
+    Line breaks and tabs become spaces, or stay when ``keep_line_breaks``. May return an empty
+    string.
+    """
+    if not keep_line_breaks:
+        value = value.translate(_LINE_BREAKS)
     kept = "".join(
         char
-        for char in value.translate(_LINE_BREAKS)
-        if unicodedata.category(char) not in ("Cc", "Zl", "Zp")
+        for char in value
+        if (keep_line_breaks and char in "\n\r\t")
+        or unicodedata.category(char) not in ("Cc", "Cf", "Zl", "Zp")
     )
-    kept = kept.strip()
+    return kept.strip()
+
+
+def _clean(value: str) -> str:
+    kept = clean_text(value)
     if not kept:
         raise ValueError("must not be empty or only control characters")
     return kept
+
+
+def _clean_anchor(value: str | None) -> str | None:
+    """An empty or whitespace-only anchor is no anchor."""
+    return None if value is None else (clean_text(value) or None)
 
 
 def _has_word(value: str) -> str:
@@ -67,7 +83,9 @@ class ExtractedClaim(_Strict):
     object: Annotated[str, Field(min_length=1, max_length=1000), AfterValidator(_clean)]
     object_type: EntityType | None = None
     """The entity type of ``object``; ``None`` when the object is a literal value."""
-    temporal_anchor: Annotated[str, Field(max_length=100), AfterValidator(_clean)] | None = None
+    temporal_anchor: Annotated[str, Field(max_length=100), AfterValidator(_clean_anchor)] | None = (
+        None
+    )
     """The date text as stated; ``parse_temporal_anchor`` reads it later."""
     confidence: Confidence
     quote: (
