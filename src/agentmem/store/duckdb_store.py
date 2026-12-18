@@ -97,6 +97,7 @@ class DuckDBStore:
         self._cursors: dict[threading.Thread, duckdb.DuckDBPyConnection] = {}
         self._local = threading.local()
         self._closed = False
+        self._database = database
         self._connection = _connect(database)
         try:
             self._open(embed_model_id, embed_dim, migrations)
@@ -138,6 +139,18 @@ class DuckDBStore:
             meta={"embed_model_id": self.embed_model_id, "embed_dim": str(self.embed_dim)},
             migrations=migrations,
         )
+        self._tighten_wal()
+
+    def _tighten_wal(self) -> None:
+        """Backstop: DuckDB creates the WAL lazily, under the process umask."""
+        if os.name != "posix" or self._database == MEMORY:
+            return
+        wal = Path(f"{self._database}.wal")
+        try:
+            if wal.is_file() and not wal.is_symlink() and (wal.stat().st_mode & 0o077):
+                wal.chmod(0o600)
+        except OSError:
+            pass  # best effort; the file may have been checkpointed away
 
     def close(self) -> None:
         with self._write_lock, self._cursor_lock:
@@ -183,6 +196,7 @@ class DuckDBStore:
             try:
                 yield cursor
                 cursor.commit()
+                self._tighten_wal()
             except BaseException as error:
                 cursor.rollback()
                 if isinstance(error, duckdb.Error):
@@ -1136,16 +1150,10 @@ def _connect(database: str) -> duckdb.DuckDBPyConnection:
         if database == MEMORY:
             return duckdb.connect(database)
         path = Path(database)
-        directory = path.parent
-        new_directory = not directory.exists()
-        directory.mkdir(parents=True, exist_ok=True)
-        new_file = not path.exists()
-        if new_directory and os.name == "posix":
-            directory.chmod(0o700)  # only a directory this call created
-        connection = duckdb.connect(database)
-        if new_file and os.name == "posix":
-            path.chmod(0o600)
-        return connection
+        if os.name != "posix":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return duckdb.connect(database)
+        return _connect_private(database, path)
     except (OSError, duckdb.Error) as error:
         message = str(error).lower()
         # DuckDB's wording on POSIX and on Windows.
@@ -1154,6 +1162,41 @@ def _connect(database: str) -> duckdb.DuckDBPyConnection:
                 f"database is in use by `agentmem serve` or another process: {database}"
             ) from error
         raise StoreError(f"cannot open database {database}: {error}") from error
+
+
+_UMASK_LOCK = threading.Lock()
+
+
+def _connect_private(database: str, path: Path) -> duckdb.DuckDBPyConnection:
+    """Open `database` so what this call creates starts owner-only (POSIX).
+
+    The umask is process-wide, so it is tightened and restored under a lock.
+    Existing directories and files keep their modes.
+    """
+    created: list[Path] = []
+    directory = path.parent
+    while not directory.exists() and directory != directory.parent:
+        created.append(directory)
+        directory = directory.parent
+    sidecars = [Path(f"{database}.wal"), Path(f"{database}.tmp")]
+    pre_existing = {sidecar for sidecar in sidecars if sidecar.exists()}
+    new_file = not path.exists()
+    with _UMASK_LOCK:
+        previous = os.umask(0o077)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            connection = duckdb.connect(database)
+        finally:
+            os.umask(previous)
+    for created_directory in created:
+        if created_directory.is_dir() and not created_directory.is_symlink():
+            created_directory.chmod(0o700)
+    if new_file:
+        path.chmod(0o600)
+    for sidecar in sidecars:  # backstop; the WAL may appear after the umask is restored
+        if sidecar not in pre_existing and sidecar.exists() and not sidecar.is_symlink():
+            sidecar.chmod(0o700 if sidecar.is_dir() else 0o600)
+    return connection
 
 
 def _limited(sql: str, parameters: list[Any], limit: int | None) -> tuple[str, list[Any]]:
