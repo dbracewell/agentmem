@@ -19,6 +19,7 @@ from agentmem.extract.resolver import EntityResolver
 from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.gardener.jobs import JobContext, run_jobs
+from agentmem.gardener.scheduler import Gardener
 from agentmem.ids import new_id
 from agentmem.ingest.hashing import text_hash
 from agentmem.ingest.loaders import detect_kind
@@ -461,6 +462,10 @@ class MemoryEngine:
             embedder=self._embedder,
         )
         return run_jobs(ctx, jobs)
+
+    def gardener(self) -> Gardener:
+        """A Gardener thread for this engine's store; the caller starts and stops it."""
+        return Gardener(JobContext(self._store, self.settings, self._predicates), clock=self._clock)
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""
