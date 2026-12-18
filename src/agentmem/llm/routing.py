@@ -129,6 +129,24 @@ class ModelRouter:
         self.close()
 
 
+def build_router(settings: Settings) -> ModelRouter | None:
+    """The router for ``settings``, or ``None`` when no model endpoint is configured.
+
+    A model is configured when ``[models.extraction]`` or ``[models.frontier]`` is set, or the
+    tiering mode asks for the large model. Without one, ingestion leaves chunks pending.
+    Raises ``ConfigError`` when the configured models cannot be used.
+    """
+    models = settings.models
+    configured = (
+        "extraction" in models.model_fields_set
+        or models.frontier is not None
+        or settings.ablation.tiering_mode is not TieringMode.ALL_SMALL
+    )
+    if not configured:
+        return None
+    return ModelRouter.from_settings(settings)
+
+
 def _no_large_model(mode: TieringMode) -> ConfigError:
     return ConfigError(
         f"tiering mode '{mode}' needs a large model: configure [models.frontier] "

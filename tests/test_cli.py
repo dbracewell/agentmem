@@ -46,7 +46,14 @@ def test_unknown_user_in_config_path_is_a_config_error(command, tmp_path, monkey
         '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "k"\n',
     ],
 )
-def test_implicit_untrusted_config_rejected_until_passed_with_flag(model_toml, project, capsys):
+def test_implicit_untrusted_config_rejected_until_passed_with_flag(
+    model_toml, project, capsys, monkeypatch
+):
+    from agentmem.llm import routing
+    from agentmem.llm.fake import ScriptedLLM
+
+    llm = ScriptedLLM({"claims": []})
+    monkeypatch.setattr(routing, "OpenAICompatibleClient", lambda model, **_: llm)
     (project / "agentmem.toml").write_text('[embedding]\nprovider = "hashing"\n' + model_toml)
     note = project / "note.md"
     note.write_text("hello")
@@ -412,3 +419,70 @@ def test_ingest_reports_each_path_and_exits_zero(project, capsys):
     captured = capsys.readouterr()
     assert captured.out.startswith("a.md: 1 ingested, 0 unchanged, 0 skipped")
     assert captured.err == ""
+
+
+_EXTRACTING_CONFIG = (
+    '[embedding]\nprovider = "hashing"\n'
+    '[models.extraction]\nbase_url = "http://localhost:9/v1"\nmodel = "m-x"\n'
+)
+
+
+def test_ingest_with_a_configured_model_writes_claims_with_provenance(project, monkeypatch):
+    from agentmem.engine import MemoryEngine
+    from agentmem.llm import routing
+    from agentmem.llm.fake import ScriptedLLM
+
+    text = "Alice lives in Paris."
+    llm = ScriptedLLM(model_id="m-x")
+    llm.queue(
+        {
+            "claims": [
+                {
+                    "subject": "Alice",
+                    "subject_type": "person",
+                    "predicate": "lives_in",
+                    "object": "Paris",
+                    "object_type": "place",
+                    "temporal_anchor": None,
+                    "confidence": 0.9,
+                    "quote": text,
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(routing, "OpenAICompatibleClient", lambda model, **_: llm)
+    (project / "agentmem.toml").write_text(_EXTRACTING_CONFIG)
+    (project / "a.md").write_text(text)
+    assert main(["--config", "agentmem.toml", "ingest", "a.md"]) == 0
+    assert llm.calls
+    with MemoryEngine.open(load_settings("agentmem.toml", env={})) as engine:
+        views = engine.current_state("Alice", "lives_in")
+    assert [v.object for v in views] == ["Paris"]
+    assert views[0].provenance
+
+
+def test_ingest_without_a_model_exits_zero(project, capsys):
+    (project / "a.md").write_text("Alice lives in Paris.")
+    assert main(["ingest", "a.md"]) == 0
+    assert "1 ingested" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["ingest", "watch"])
+def test_unusable_model_config_exits_two(command, project, capsys):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n[[sources]]\npath = "."\n'
+        '[models.extraction]\nbase_url = "http://models.example.test/v1"\n'
+        'api_key = "secret-key-value"\n'
+    )
+    (project / "a.md").write_text("x")
+    argv = ["--config", "agentmem.toml", command] + (["a.md"] if command == "ingest" else [])
+    assert main(argv) == 2
+    error = capsys.readouterr().err
+    assert "models.extraction" in error
+    assert "secret-key-value" not in error
+
+
+def test_tiered_mode_without_a_frontier_model_exits_two(project, capsys):
+    (project / "a.md").write_text("x")
+    assert main(["--tiering-mode", "tiered", "ingest", "a.md"]) == 2
+    assert "large model" in capsys.readouterr().err

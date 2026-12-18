@@ -580,7 +580,11 @@ class MemoryEngine:
         return self._store.graph_stats()
 
     def close(self) -> None:
-        self._store.close()
+        try:
+            if self._router is not None:
+                self._router.close()
+        finally:
+            self._store.close()
 
     def __enter__(self) -> Self:
         return self
