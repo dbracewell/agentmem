@@ -3,11 +3,23 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
+from agentmem.store import duckdb_store
+from agentmem.store.base import StoreError
 from agentmem.store.duckdb_store import DuckDBStore
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+
+
+class _WindowsOS:
+    """The `os` module as the store sees it on Windows: same calls, `name` is "nt"."""
+
+    name = "nt"
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(os, attribute)
 
 
 def _mode(path: Path) -> int:
@@ -115,6 +127,102 @@ def test_concurrent_opens_leave_umask_unchanged(tmp_path: Path) -> None:
     finally:
         os.umask(before)
     assert not errors
+
+
+@posix_only
+def test_deeply_nested_new_database_is_fully_owner_only(tmp_path: Path) -> None:
+    """AC 1: every directory this call creates is 0o700 and the database file is 0o600."""
+    tmp_path.chmod(0o755)
+    path = tmp_path / ".agentmem" / "var" / "lib" / "mem.duckdb"
+    DuckDBStore(str(path)).close()
+    assert _mode(tmp_path) == 0o755  # the caller's directory is untouched
+    directory = tmp_path
+    for part in (".agentmem", "var", "lib"):
+        directory = directory / part
+        assert _mode(directory) == 0o700, part
+    assert _mode(path) == 0o600
+
+
+@posix_only
+def test_new_scratch_directory_sidecar_is_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DuckDB creates `<db>.tmp` lazily; a new one must still start owner-only."""
+    real_connect = duckdb.connect
+
+    def connect(database: str, *args: Any, **kwargs: Any) -> Any:
+        connection = real_connect(database, *args, **kwargs)
+        scratch = Path(f"{database}.tmp")
+        scratch.mkdir()
+        scratch.chmod(0o755)  # DuckDB would create it under the ambient umask
+        return connection
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    path = tmp_path / "db" / "mem.duckdb"
+    DuckDBStore(str(path)).close()
+    assert _mode(Path(f"{path}.tmp")) == 0o700
+
+
+@posix_only
+def test_pre_existing_sidecar_keeps_its_mode(tmp_path: Path) -> None:
+    path = tmp_path / "db" / "mem.duckdb"
+    path.parent.mkdir()
+    scratch = Path(f"{path}.tmp")
+    scratch.mkdir()
+    scratch.chmod(0o750)
+    DuckDBStore(str(path)).close()
+    assert _mode(scratch) == 0o750
+
+
+def test_opening_on_windows_is_a_no_op(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POSIX helper is never reached, and nothing is chmod'ed or umask-tightened."""
+    calls: list[str] = []
+    monkeypatch.setattr(duckdb_store, "_connect_private", lambda *args: calls.append(args[0]))
+    monkeypatch.setattr(duckdb_store, "os", _WindowsOS())
+    before = os.umask(0o022)
+    try:
+        path = tmp_path / "win" / "mem.duckdb"
+        DuckDBStore(str(path)).close()
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(before)
+    assert calls == []
+    assert _mode(tmp_path / "win") == 0o755  # the ambient umask, not 0o700
+
+
+@posix_only
+def test_umask_is_restored_when_the_open_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(database: str, *args: Any, **kwargs: Any) -> Any:
+        raise duckdb.Error("cannot open")
+
+    monkeypatch.setattr(duckdb, "connect", refuse)
+    before = os.umask(0o022)
+    try:
+        with pytest.raises(StoreError):
+            DuckDBStore(str(tmp_path / "gone" / "mem.duckdb"))
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(before)
+
+
+@posix_only
+def test_wal_backstop_does_not_follow_a_symlink(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    store = DuckDBStore(str(path))
+    try:
+        target = tmp_path / "someone-else.log"
+        target.write_bytes(b"keep")
+        target.chmod(0o666)
+        wal = Path(f"{path}.wal")
+        if wal.exists():
+            wal.unlink()
+        wal.symlink_to(target)
+        store._tighten_wal()
+        assert _mode(target) == 0o666  # a link is left alone, not chmod'ed through
+    finally:
+        store.close()
 
 
 def test_memory_database_unaffected() -> None:
