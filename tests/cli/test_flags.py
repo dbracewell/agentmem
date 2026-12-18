@@ -47,6 +47,22 @@ def test_overwrite_only_flag_sets_the_ablation(tmp_path):
     assert settings.ablation.overwrite_only
 
 
+def test_one_cli_ablation_flag_keeps_other_toml_values(tmp_path):
+    extra = '[ablation]\ntiering_mode = "tiered"\ndisable_gardener = true\n'
+    args = parse("--config", config(tmp_path, extra), "--overwrite-only", "garden")
+    settings = cli._load(args)
+    assert settings.ablation.overwrite_only
+    assert settings.ablation.tiering_mode is TieringMode.TIERED
+    assert settings.ablation.disable_gardener
+
+
+def test_disable_gardener_comes_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTMEM_ABLATION__DISABLE_GARDENER", "true")
+    settings = cli._load(parse("--config", config(tmp_path), "garden"))
+    assert settings.ablation.disable_gardener
+    assert not settings.ablation.overwrite_only
+
+
 def test_garden_runs_with_overwrite_only(tmp_path, capsys):
     assert main(["--config", config(tmp_path), "--overwrite-only", "garden"]) == 0
     assert "contradiction_sweep: ok" in capsys.readouterr().out
