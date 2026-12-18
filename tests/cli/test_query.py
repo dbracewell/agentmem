@@ -69,6 +69,13 @@ def test_query_debug_shows_the_fallback(config, capsys):
     assert "query type: global" in out and "route: hybrid (fell back from global)" in out
 
 
+def test_query_debug_prints_route_for_a_temporal_query(config, capsys):
+    assert main(["--config", config, "query", "When did Alice live in Paris?", "--debug"]) == 0
+    out = capsys.readouterr().out
+    assert "query type: temporal" in out and "route: temporal" in out
+    assert "claims:" in out and "Alice lives_in Paris" in out
+
+
 def test_query_as_of_before_the_fact_has_no_claims(config, capsys):
     assert main(["--config", config, "query", "Alice", "--as-of", "2023-01-01"]) == 0
     assert "claims:" not in capsys.readouterr().out
