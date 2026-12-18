@@ -5,6 +5,8 @@ import threading
 import pytest
 
 from agentmem.cli import main
+from agentmem.ingest.watcher import SourceWatcher
+from agentmem.models import IngestReport
 
 
 def _config(tmp_path, db=":memory:", sources=False):
@@ -47,6 +49,48 @@ def test_serve_disable_gardener_starts_no_gardener(tmp_path, monkeypatch, capsys
     config = str(_config(tmp_path))
     assert main(["--config", config, "--disable-gardener", "serve"]) == 0
     assert "gardener" not in run_calls["threads"]
+    assert capsys.readouterr().out == ""
+
+
+def test_serve_runs_the_server_on_the_main_thread(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    def run(self, transport="stdio", **kwargs):
+        seen["transport"] = transport
+        seen["thread"] = threading.current_thread()
+
+    monkeypatch.setattr("mcp.server.fastmcp.FastMCP.run", run)
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", str(_config(tmp_path, sources=True)), "serve"]) == 0
+    assert seen["transport"] == "stdio"
+    assert seen["thread"] is threading.main_thread()
+    assert capsys.readouterr().out == ""
+
+
+def test_serve_reconciles_the_sources_and_joins_the_thread(
+    tmp_path, monkeypatch, capsys, run_calls
+):
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_reconcile(self):
+        calls.append("reconcile")
+        return IngestReport()
+
+    monkeypatch.setattr(SourceWatcher, "reconcile", fake_reconcile)
+    assert main(["--config", str(_config(tmp_path, sources=True)), "serve"]) == 0
+    assert calls == ["reconcile"]
+    names = {t.name for t in threading.enumerate()}
+    assert "agentmem-reconcile" not in names
+    assert capsys.readouterr().out == ""
+
+
+def test_serve_without_sources_starts_no_watcher(tmp_path, monkeypatch, capsys, run_calls):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--config", str(_config(tmp_path)), "serve"]) == 0
+    assert run_calls["transport"] == "stdio"
+    assert "agentmem-ingest" not in run_calls["threads"]
+    assert "agentmem-reconcile" not in run_calls["threads"]
     assert capsys.readouterr().out == ""
 
 
