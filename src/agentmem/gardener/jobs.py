@@ -15,9 +15,11 @@ from typing import Any
 
 from agentmem.clock import Clock, SystemClock
 from agentmem.config import Settings
+from agentmem.embed.base import Embedder
 from agentmem.extract.predicates import PredicateRegistry
-from agentmem.gardener import decay, dedup
+from agentmem.gardener import communities, decay, dedup
 from agentmem.gardener.contradictions import ContradictionResolver
+from agentmem.llm.base import LLMClient
 from agentmem.models import GardenerReport, GardenerRun
 from agentmem.store.base import ClaimKey, Store
 
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 CONTRADICTION_SWEEP = "contradiction_sweep"
 DEDUP = "dedup"
 DECAY = "decay"
+COMMUNITIES = "communities"
 
 
 @dataclass
@@ -35,6 +38,9 @@ class JobContext:
     predicates: PredicateRegistry
     stop: threading.Event = field(default_factory=threading.Event)
     clock: Clock = field(default_factory=SystemClock)
+    llm: LLMClient | None = None
+    """The gardener-tier model; jobs that summarise are skipped without it."""
+    embedder: Embedder | None = None
 
     @property
     def batch_size(self) -> int:
@@ -174,6 +180,17 @@ register(
         "archive unreferenced claims whose confidence decayed (disabled unless [decay] enabled)",
     )
 )
+
+
+def communities_job(ctx: JobContext) -> dict[str, Any]:
+    """Detect communities and re-summarise those whose members or claims changed."""
+    if ctx.llm is None or ctx.embedder is None:
+        logger.info("communities: no gardener model or embedder, skipped")
+        return {"skipped": 1}
+    return communities.refresh(ctx.store, ctx.llm, ctx.embedder, stop=ctx.stop).as_dict()
+
+
+register(Job(COMMUNITIES, communities_job, "detect communities and refresh their summaries"))
 
 
 def run_jobs(ctx: JobContext, names: Sequence[str] | None = None) -> GardenerReport:

@@ -447,7 +447,15 @@ class MemoryEngine:
 
         Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
         """
-        ctx = JobContext(self._store, self.settings, self._predicates, clock=self._clock)
+        llm = self._router.client(TaskClass.GARDENER) if self._router is not None else None
+        ctx = JobContext(
+            self._store,
+            self.settings,
+            self._predicates,
+            clock=self._clock,
+            llm=llm,
+            embedder=self._embedder,
+        )
         return run_jobs(ctx, jobs)
 
     def list_merges(self) -> list[MergeRecord]:
