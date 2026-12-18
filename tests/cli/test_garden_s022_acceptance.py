@@ -52,7 +52,7 @@ def test_once_exits_0_and_prints_one_summary_line_per_job(config, registry, caps
     assert "audit: ok (" in out and "rows=7" in out
     assert RAN == ["audit"]
     assert sorted(row.job for row in runs(config())) == sorted(
-        ["audit", "dedup", CONTRADICTION_SWEEP]
+        ["audit", "dedup", "communities", CONTRADICTION_SWEEP]
     )
 
 
