@@ -139,6 +139,16 @@ class HybridRetriever:
             snippets=self._snippets(chunk_hits, fused_chunks, k),
         )
 
+    def named_entities(self, query: str) -> list[str]:
+        """Canonical entity ids whose name or alias occurs in ``query``, most specific first."""
+        return self._name_matches(query)
+
+    def view_claim(
+        self, claim: Claim, score: float = 0.0, known_at: datetime | None = None
+    ) -> ClaimView:
+        """A claim with names resolved, links and provenance (limited to ``known_at``)."""
+        return self._claim_view(claim, score, known_at)
+
     # --- signals -----------------------------------------------------------
 
     def _name_matches(self, query: str) -> list[str]:

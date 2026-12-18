@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
+from agentmem.extract.temporal_anchor import parse_temporal_anchor
 from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.gardener.jobs import JobContext, run_jobs
@@ -30,6 +32,7 @@ from agentmem.ingest.pipeline import (
     add_report,
     no_extraction,
 )
+from agentmem.llm.base import LLMClient
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import (
     Chunk,
@@ -37,6 +40,7 @@ from agentmem.models import (
     ClaimLink,
     ClaimStatus,
     ClaimView,
+    CommunitySummary,
     Document,
     Entity,
     GardenerReport,
@@ -47,15 +51,37 @@ from agentmem.models import (
     MergeRecord,
     ObservationResult,
     ProvenanceView,
+    QueryType,
     SearchResult,
     Source,
     SourceKind,
     Timeline,
 )
 from agentmem.query.retrieval import HybridRetriever
+from agentmem.query.router import MAX_QUERY_CHARS, QueryRouter
+from agentmem.query.synthesis import AnswerSynthesizer
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
+
+MAX_SEARCH_K = 100
+"""The most results ``search`` returns per kind, whatever ``k`` is asked."""
+
+_DATE_IN_QUERY = re.compile(
+    r"\b(?:\d{4}-\d{2}(?:-\d{2})?|(?:[A-Za-z]{3,9}\.? )?(?:\d{1,2}(?:st|nd|rd|th)?,? )?\d{4})\b"
+)
+
+
+def _date_in(query: str) -> datetime | None:
+    """The first date the query states (``2023``, ``March 2023``, ``2023-03-05``), else None."""
+    for match in _DATE_IN_QUERY.finditer(query[:MAX_QUERY_CHARS]):
+        text = match.group(0)
+        for candidate in (text, text[-4:]):
+            value = parse_temporal_anchor(candidate).value
+            if value is not None:
+                return value
+    return None
+
 
 # Never scanned in a directory, besides hidden files and folders.
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__"})
@@ -72,8 +98,11 @@ class MemoryEngine:
         *,
         clock: Clock,
         router: ModelRouter | None = None,
+        synthesis_llm: LLMClient | None = None,
     ) -> None:
         self.settings = settings
+        self._query_router = QueryRouter()  # rules only: no model call to classify a query
+        self._synthesizer = AnswerSynthesizer(synthesis_llm) if synthesis_llm is not None else None
         self._store = store
         self._clock = clock
         self._embedder = embedder
@@ -108,8 +137,12 @@ class MemoryEngine:
         clock: Clock | None = None,
         embedder: Embedder | None = None,
         router: ModelRouter | None = None,
+        synthesis_llm: LLMClient | None = None,
     ) -> Self:
         """Open (and create or upgrade) the database at ``settings.db_path``.
+
+        ``synthesis_llm`` is the synthesis-tier model; only with it does ``search`` return an
+        ``answer``.
 
         Without an ``embedder``, the configured one is loaded at the first use, so that opening
         a database never needs a model. Raise ``StoreError`` if the database cannot be opened.
@@ -122,7 +155,9 @@ class MemoryEngine:
             embed_model_id=embedder.model_id,
             embed_dim=embedder.dim,
         )
-        engine = cls(settings, store, embedder, clock=clock, router=router)
+        engine = cls(
+            settings, store, embedder, clock=clock, router=router, synthesis_llm=synthesis_llm
+        )
         try:
             store.insert_run_manifest(
                 build_manifest(
@@ -305,10 +340,72 @@ class MemoryEngine:
         """
         if mode not in (None, "hybrid"):
             raise ValueError(f"unknown search mode {mode!r}")
+        if k < 1:
+            raise ValueError("k must be at least 1")
+        k = min(k, MAX_SEARCH_K)
         for value in (as_of, known_at):
             if value is not None and value.tzinfo is None:
                 raise ValueError("times must be timezone-aware")
-        return self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+        if mode == "hybrid":
+            query_type = QueryType.HYBRID
+        else:
+            query_type = self._query_router.classify(query)
+        result: SearchResult | None = None
+        if query_type is QueryType.TEMPORAL:
+            result = self._search_temporal(query, k, as_of, known_at)
+        elif query_type is QueryType.GLOBAL:
+            result = self._search_global(query, k)
+        fell_back = False
+        if result is None:  # factual and hybrid queries use hybrid retrieval directly
+            result = self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+            route = query_type.value
+        elif not (result.claims or result.communities):
+            fell_back = True
+            result = self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+            route = "hybrid"
+        else:
+            route = query_type.value
+        result.query_type = query_type
+        result.route = route
+        result.fell_back = fell_back
+        if self._synthesizer is not None:
+            synthesis = self._synthesizer.synthesize(query, result)
+            if synthesis is not None:
+                result.answer = synthesis.answer
+                result.cited_claim_ids = synthesis.cited_claim_ids
+        return result
+
+    def _search_temporal(
+        self, query: str, k: int, as_of: datetime | None, known_at: datetime | None
+    ) -> SearchResult:
+        """Claims of the entities the query names: as of its date, else their full history."""
+        when = as_of or _date_in(query)
+        claims: list[ClaimView] = []
+        for entity_id in self._retriever.named_entities(query):
+            if when is not None:
+                found = self._store.query_as_of(entity_id, when, known_at=known_at)
+            else:
+                found = [e.claim for e in self._store.query_timeline(entity_id)]
+                if known_at is not None:
+                    found = [c for c in found if c.tx_from <= known_at]
+            claims.extend(self._retriever.view_claim(c, known_at=known_at) for c in found)
+        claims.sort(key=lambda c: (c.valid_from, c.tx_from, c.version_id))
+        return SearchResult(claims=claims[:k])
+
+    def _search_global(self, query: str, k: int) -> SearchResult:
+        """The community summaries closest to the query."""
+        vec = [float(x) for x in self._embedder.embed([query])[0]]
+        hits = [h for h in self._store.search_communities(vec, k) if h.score > 0]
+        return SearchResult(
+            communities=[
+                CommunitySummary(
+                    community_id=h.community.community_id,
+                    summary=h.community.summary,
+                    score=h.score,
+                )
+                for h in hits
+            ]
+        )
 
     def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
         """The claims that hold now for ``subject`` (a name or alias), optionally by predicate."""
