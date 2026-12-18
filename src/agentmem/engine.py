@@ -74,6 +74,7 @@ class MemoryEngine:
     ) -> None:
         self.settings = settings
         self._store = store
+        self._clock = clock
         self._embedder = embedder
         self._router = router
         self._clock = clock
@@ -448,7 +449,12 @@ class MemoryEngine:
         """
         llm = self._router.client(TaskClass.GARDENER) if self._router is not None else None
         ctx = JobContext(
-            self._store, self.settings, self._predicates, llm=llm, embedder=self._embedder
+            self._store,
+            self.settings,
+            self._predicates,
+            clock=self._clock,
+            llm=llm,
+            embedder=self._embedder,
         )
         return run_jobs(ctx, jobs)
 
