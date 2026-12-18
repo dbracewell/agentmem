@@ -17,6 +17,7 @@ from agentmem.config import (
     DEFAULT_CONFIG_FILE,
     ConfigError,
     Settings,
+    TieringMode,
     expand_user,
     load_settings,
 )
@@ -75,6 +76,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--disable-gardener", action="store_true", default=None, help="run no Gardener jobs"
+    )
+
+    parser.add_argument(
+        "--overwrite-only",
+        action="store_true",
+        default=None,
+        help="ablation: resolve contradictions by overwriting the old claim row (no history)",
+    )
+    parser.add_argument(
+        "--tiering-mode",
+        choices=[mode.value for mode in TieringMode],
+        default=None,
+        help="ablation: which models serve which tasks (default: all-small)",
     )
 
     commands = parser.add_subparsers(title="commands", metavar="COMMAND")
@@ -345,8 +359,15 @@ def _timeline(args: argparse.Namespace) -> int:
 
 def _load(args: argparse.Namespace) -> Settings:
     overrides: dict[str, object] = {"db_path": args.db}
+    ablation: dict[str, object] = {}
     if args.disable_gardener:
-        overrides["ablation"] = {"disable_gardener": True}
+        ablation["disable_gardener"] = True
+    if args.overwrite_only:
+        ablation["overwrite_only"] = True
+    if args.tiering_mode is not None:
+        ablation["tiering_mode"] = args.tiering_mode
+    if ablation:
+        overrides["ablation"] = ablation
     return load_settings(args.config, overrides=overrides)
 
 

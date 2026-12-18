@@ -417,8 +417,11 @@ class MemoryEngine:
     def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
         """Resolve the keys of the claims written since the last resolution.
 
-        Return the number of claims that were superseded.
+        Return the number of claims that were superseded. Nothing is resolved under
+        ``--disable-gardener``: both claims stay active (append-only).
         """
+        if self.settings.ablation.disable_gardener:
+            return 0
         try:
             keys = self._store.list_unconsolidated_keys()
             if single_valued_only:
@@ -433,6 +436,7 @@ class MemoryEngine:
                         self._store,
                         self._predicates,
                         review_margin=self.settings.gardener.review_margin,
+                        overwrite_only=self.settings.ablation.overwrite_only,
                     )
                     .resolve(keys)
                     .superseded
