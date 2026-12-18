@@ -371,11 +371,27 @@ class Snippet(Model):
     score: float
 
 
+class CommunitySummary(Model):
+    community_id: str
+    summary: str
+    score: float
+
+
 class SearchResult(Model):
     query_type: QueryType = QueryType.HYBRID
     claims: list[ClaimView] = Field(default_factory=list)
     entities: list[EntityView] = Field(default_factory=list)
     snippets: list[Snippet] = Field(default_factory=list)
+    communities: list[CommunitySummary] = Field(default_factory=list)
+    route: str = "hybrid"
+    """The route that produced the result: ``factual`` (hybrid retrieval), ``temporal`` (as-of and
+    timeline lookups), ``global`` (community summaries) or ``hybrid`` (the unrouted retrieval,
+    also the fallback when ``fell_back``)."""
+    fell_back: bool = False
+    """True when the route of ``query_type`` found nothing and hybrid retrieval answered."""
+    answer: str | None = None
+    """A synthesized answer; ``None`` unless a synthesis model is configured."""
+    cited_claim_ids: list[str] = Field(default_factory=list)
 
 
 class Timeline(Model):

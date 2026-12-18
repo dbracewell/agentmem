@@ -57,6 +57,18 @@ def test_query_debug_prints_query_type(config, capsys):
     assert "query type: hybrid" in capsys.readouterr().out
 
 
+def test_query_debug_prints_class_and_route(config, capsys):
+    assert main(["--config", config, "query", "Where does Alice live?", "--debug"]) == 0
+    out = capsys.readouterr().out
+    assert "query type: factual" in out and "route: factual" in out
+
+
+def test_query_debug_shows_the_fallback(config, capsys):
+    assert main(["--config", config, "query", "Overview of Alice", "--debug"]) == 0
+    out = capsys.readouterr().out
+    assert "query type: global" in out and "route: hybrid (fell back from global)" in out
+
+
 def test_query_as_of_before_the_fact_has_no_claims(config, capsys):
     assert main(["--config", config, "query", "Alice", "--as-of", "2023-01-01"]) == 0
     assert "claims:" not in capsys.readouterr().out

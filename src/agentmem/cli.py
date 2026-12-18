@@ -361,10 +361,23 @@ def _query(args: argparse.Namespace) -> int:
     with MemoryEngine.open(_load(args)) as engine:
         result = engine.search(args.text, as_of=args.as_of, known_at=args.known_at)
     if args.debug:
+        route = f"{result.route} (fell back from {result.query_type})" if result.fell_back else ""
         print(f"query type: {result.query_type}")
-    if not (result.snippets or result.claims):
+        print(f"route: {route or result.route}")
+    if result.answer is not None:
+        print(f"answer: {_printable(' '.join(result.answer.split()))}")
+        if result.cited_claim_ids:
+            print(f"cited claims: {', '.join(_printable(c) for c in result.cited_claim_ids)}")
+    if not (result.snippets or result.claims or result.communities):
         print("no results")
         return 0
+    if result.communities:
+        print("communities:")
+        for com in result.communities:
+            text = " ".join(com.summary.split())
+            if len(text) > 200:
+                text = text[:200] + "..."
+            print(f"  [{com.score:.3f}] {_printable(text)}")
     if result.snippets:
         print("snippets:")
         for s in result.snippets:
