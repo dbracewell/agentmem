@@ -40,6 +40,7 @@ def test_defaults_match_the_architecture():
     assert settings.models.synthesis.base_url == "http://localhost:8080/v1"
     assert settings.models.frontier is None
     assert settings.resolver.vector_threshold == 0.88
+    assert settings.resolver.type_aliases == {}
     assert settings.gardener.interval_seconds == 300
     assert settings.decay.enabled is False
     assert settings.ablation.tiering_mode is TieringMode.ALL_SMALL

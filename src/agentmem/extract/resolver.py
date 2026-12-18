@@ -96,6 +96,37 @@ class EntityResolver:
         self._clock = clock or SystemClock()
         # Two threads resolving the same new name must not both create it.
         self._lock = threading.Lock()
+        self._type_aliases = {
+            type_key(source): type_key(target) for source, target in settings.type_aliases.items()
+        }
+        # Lexical-stage index: compatible type -> (canonical id, norm name, lexical key), oldest
+        # entity first. ``_stamp`` is the store's (canonical, merged) entity count it was built at.
+        self._index: dict[str, list[tuple[str, str, str]]] | None = None
+        self._stamp: tuple[int, int] = (0, 0)
+
+    def _kind(self, entity_type: str) -> str:
+        """``type_key`` followed by the configured ``type_aliases``."""
+        key = type_key(entity_type)
+        return self._type_aliases.get(key, key)
+
+    def _current_index(self) -> dict[str, list[tuple[str, str, str]]]:
+        """The index, rebuilt if merges or undo changed the entity set since it was built."""
+        stats = self._store.graph_stats()
+        stamp = (stats.entities, stats.merged_entities)
+        if self._index is None or stamp != self._stamp:
+            index: dict[str, list[tuple[str, str, str]]] = {}
+            for item in self._store.list_entity_names():
+                index.setdefault(self._kind(item.type), []).append(
+                    (item.canonical_id, item.norm_name, lexical_key(item.norm_name))
+                )
+            self._index, self._stamp = index, stamp
+        return self._index
+
+    def _index_name(self, canonical_id: str, kind: str, norm_name: str) -> None:
+        if self._index is not None:
+            self._index.setdefault(kind, []).append(
+                (canonical_id, norm_name, lexical_key(norm_name))
+            )
 
     def resolve(self, name: str, entity_type: str) -> Resolution:
         """The canonical entity for a mention, creating it if nothing matches.
@@ -104,7 +135,7 @@ class EntityResolver:
         Raises ``ValueError`` if ``name`` or ``entity_type`` has no letter or digit.
         """
         name = name.strip()
-        kind = type_key(entity_type)
+        kind = self._kind(entity_type)
         for value, what in ((name, "name"), (kind, "type")):
             if not any(char.isalnum() for char in value):
                 raise ValueError(f"an entity {what} needs a letter or digit: {value!r}")
@@ -124,7 +155,7 @@ class EntityResolver:
     def _exact(self, name: str, kind: str) -> Entity | None:
         """The oldest compatible entity with this name or alias."""
         for entity in self._store.find_entities(name):
-            if type_key(entity.type) == kind:
+            if self._kind(entity.type) == kind:
                 return entity
         return None
 
@@ -133,14 +164,13 @@ class EntityResolver:
         if not key:
             return None
         best_id, best_score = None, 0.0
-        for candidate in self._store.list_entity_names():
-            if type_key(candidate.type) != kind or not _same_marks(name, candidate.norm_name):
+        for canonical_id, norm_name, other in self._current_index().get(kind, ()):
+            if not _same_marks(name, norm_name):
                 continue
-            other = lexical_key(candidate.norm_name)
             score = 1.0 if other == key else trigram_jaccard(key, other)
             # Candidates come oldest entity first, which wins a tie.
             if score >= self._settings.lexical_threshold and score > best_score:
-                best_id, best_score = candidate.canonical_id, score
+                best_id, best_score = canonical_id, score
         if best_id is None:
             return None
         entity = self._store.get_canonical_entity(best_id)
@@ -156,7 +186,7 @@ class EntityResolver:
             for entity, score in hits:
                 if score < threshold:
                     return None
-                if type_key(entity.type) == kind and _same_marks(name, entity.name):
+                if self._kind(entity.type) == kind and _same_marks(name, entity.name):
                     return Resolution(entity, Stage.VECTOR, score)
             if len(hits) < k:
                 return None
@@ -175,10 +205,11 @@ class EntityResolver:
                 added_at=self._clock.now(),
             )
         )
+        self._index_name(entity.entity_id, self._kind(entity.type), norm)
 
     def _create(self, name: str, kind: str, vector: list[float]) -> Entity:
         now = self._clock.now()
-        return self._store.add_entity(
+        entity = self._store.add_entity(
             Entity(
                 name=name,
                 norm_name=normalize_name(name),
@@ -188,3 +219,7 @@ class EntityResolver:
                 updated_at=now,
             )
         )
+        if self._index is not None:
+            self._index_name(entity.entity_id, kind, entity.norm_name)
+            self._stamp = (self._stamp[0] + 1, self._stamp[1])
+        return entity
