@@ -235,6 +235,12 @@ class Store(Protocol):
         """
         ...
 
+    def list_active_claims(
+        self, *, after: str | None = None, limit: int | None = None
+    ) -> list[Claim]:
+        """Current ``active`` versions ordered by ``version_id``, those after ``after`` only."""
+        ...
+
     def find_active(self, key: ClaimKey) -> list[Claim]:
         """The claims of ``key`` in the current state: open, valid now and ``active``."""
         ...

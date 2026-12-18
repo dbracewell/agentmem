@@ -7,7 +7,7 @@ synchronous and run in worker threads.
 
 import logging
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Protocol, TypeVar, cast
+from typing import Any, ClassVar, Protocol, TypeVar
 
 import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
@@ -255,10 +255,7 @@ def main() -> None:
     configure_logging()
     engine = MemoryEngine.open(load_settings())
     try:
-        # The engine gains search/add_observation/timeline in the retrieval stories.
-        server = build_server(
-            cast(Any, engine), max_observation_chars=engine.settings.max_observation_chars
-        )
+        server = build_server(engine, max_observation_chars=engine.settings.max_observation_chars)
         server.run("stdio")
     finally:
         engine.close()

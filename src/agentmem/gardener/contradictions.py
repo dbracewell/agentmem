@@ -74,10 +74,13 @@ class ContradictionResolver:
         registry: PredicateRegistry,
         *,
         review_margin: float = GardenerSettings().review_margin,
+        overwrite_only: bool = False,
     ) -> None:
         self._store = store
         self._registry = registry
         self._review_margin = review_margin
+        # Ablation (--overwrite-only): the only way this class ever overwrites a claim row.
+        self._overwrite_only = overwrite_only
 
     def resolve(self, keys: Iterable[ClaimKey]) -> ResolveReport:
         """Apply the contradiction rules to each key and mark its claims consolidated."""
@@ -92,6 +95,9 @@ class ContradictionResolver:
         live = (ClaimStatus.ACTIVE, ClaimStatus.SUPERSEDED)
         nodes = self._nodes(claims, live)
         single = self._registry.cardinality(key.predicate) is Cardinality.SINGLE
+        if self._overwrite_only and single:
+            self._overwrite_key(claims, nodes, report)
+            return
 
         folded: list[tuple[_Node, str]] = []  # (archived node, claim_id that absorbed it)
         # A chain folds only neighbours in time; multi-valued objects have no sequence.
@@ -141,6 +147,40 @@ class ContradictionResolver:
                     tx_from=current[source].tx_from,
                 )
             )
+
+    def _overwrite_key(
+        self, claims: list[Claim], nodes: list[_Node], report: ResolveReport
+    ) -> None:
+        """The ``--overwrite-only`` ablation: the oldest row takes the newest claim's content.
+
+        No version is added, nothing is closed and no link is written, so no history is kept.
+        The other rows are archived in place.
+        """
+        ordered = [n.stored for n in _in_valid_order(nodes)]
+        if len(ordered) > 1:
+            oldest, newest = ordered[0], ordered[-1]
+            content = {
+                name: getattr(newest, name)
+                for name in (
+                    "object_entity_id",
+                    "object_literal",
+                    "object_norm",
+                    "valid_from",
+                    "valid_from_precision",
+                    "valid_to",
+                    "confidence",
+                )
+            }
+            self._store.overwrite_claim_in_place(
+                oldest.version_id,
+                {**content, "status": ClaimStatus.ACTIVE, "consolidated": True},
+            )
+            for other in ordered[1:]:
+                self._store.overwrite_claim_in_place(
+                    other.version_id, {"status": ClaimStatus.ARCHIVED, "consolidated": True}
+                )
+            report.superseded += len(ordered) - 1
+        self._store.mark_consolidated([c.version_id for c in claims if not c.consolidated])
 
     def _nodes(self, claims: list[Claim], live: tuple[ClaimStatus, ...]) -> list[_Node]:
         """The claims that take part, in the order in which their dates were stated."""
@@ -340,6 +380,9 @@ def resolve(
     keys: Iterable[ClaimKey],
     *,
     review_margin: float = GardenerSettings().review_margin,
+    overwrite_only: bool = False,
 ) -> ResolveReport:
     """:meth:`ContradictionResolver.resolve` as a function."""
-    return ContradictionResolver(store, registry, review_margin=review_margin).resolve(keys)
+    return ContradictionResolver(
+        store, registry, review_margin=review_margin, overwrite_only=overwrite_only
+    ).resolve(keys)
