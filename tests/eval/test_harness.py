@@ -106,6 +106,8 @@ def test_unknown_benchmark_is_an_error():
         harness.load_items("nope")
 
 
-def test_agentmem_system_is_not_available_yet():
-    with pytest.raises(harness.EvalError):
-        harness.create_system(Settings(eval={"system": "agentmem"}))
+def test_agentmem_system_needs_models_configured():
+    # The default tiering mode needs no frontier model, and building clients needs no network.
+    settings = Settings(eval={"system": "agentmem"}, embedding={"provider": "hashing", "dim": 64})
+    system = harness.create_system(settings)
+    assert type(system).__name__ == "AgentMemSystem"

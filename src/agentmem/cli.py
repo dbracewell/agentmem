@@ -116,6 +116,11 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
     )
+    evaluate.add_argument(
+        "--system",
+        choices=["vector_rag", "agentmem"],
+        help="memory system to benchmark (default: eval.system in the config)",
+    )
     evaluate.set_defaults(run=_eval)
     garden = commands.add_parser("garden", help="run the Gardener jobs")
     garden.add_argument(
@@ -281,6 +286,10 @@ def _eval(args: argparse.Namespace) -> int:
         print("agentmem: error: --limit must not be negative", file=sys.stderr)
         return 2
     settings = load_settings(args.eval_config or args.config)
+    if args.system:
+        settings = settings.model_copy(
+            update={"eval": settings.eval.model_copy(update={"system": args.system})}
+        )
     data = Path(args.data) if args.data else None
     out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
     try:
