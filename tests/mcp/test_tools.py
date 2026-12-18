@@ -264,6 +264,28 @@ def test_build_server_rejects_non_positive_max_observation_chars(stub, bad) -> N
         build_server(stub, max_observation_chars=bad)
 
 
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        # Tester: NUL in every remaining string argument and more control chars.
+        ("add_observation", {"text": "ok", "observed_at": "2024-01-01T00:00:00\x00"}),
+        ("add_observation", {"text": "ok", "source": "src\t"}),
+        ("add_observation", {"text": "ok", "source": "src\r\n"}),
+        ("inspect_timeline", {"subject": "a\tb"}),
+        ("inspect_timeline", {"subject": "a", "predicate": "p\t"}),
+        ("inspect_timeline", {"subject": "a\x0c"}),
+        # Tester: raw whitespace padding past the cap for every capped string field.
+        ("inspect_timeline", {"subject": "a", "predicate": "p" + " " * 500}),
+        ("search_memory", {"query": "\t" * 2000 + "q"}),
+    ],
+)
+def test_more_control_chars_and_raw_padding_rejected(stub, tool, args) -> None:
+    server = build_server(stub, max_observation_chars=50)
+    with pytest.raises(ToolError):
+        call(server, tool, args)
+    assert stub.calls == []
+
+
 def test_engine_calls_run_off_event_loop_thread(stub) -> None:
     seen_threads: list[int] = []
     loop_thread: list[int] = []
