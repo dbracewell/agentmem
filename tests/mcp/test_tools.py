@@ -206,6 +206,86 @@ def test_iso_dates_parsed_for_search_and_observation(stub, raw: str, expected: d
     assert observed_at == expected and observed_at.tzinfo is not None
 
 
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("search_memory", {"query": "a\x00b"}),
+        ("add_observation", {"text": "a\x00b"}),
+        ("add_observation", {"text": "ok", "source": "a\x00b"}),
+        ("inspect_timeline", {"subject": "a\x00b"}),
+        ("inspect_timeline", {"subject": "a", "predicate": "p\x00"}),
+        ("search_memory", {"query": "x", "as_of": "2024-01-01\x00"}),
+        ("add_observation", {"text": "ok", "source": "a\nb"}),
+        ("add_observation", {"text": "ok", "source": "a\x1b[31m"}),
+        ("inspect_timeline", {"subject": "a\nb"}),
+        ("inspect_timeline", {"subject": "a", "predicate": "p\x1bq"}),
+        ("inspect_timeline", {"subject": "a\n"}),
+        ("search_memory", {"query": " " * 2000 + "q"}),
+        ("add_observation", {"text": "ok", "source": " " * 200 + "s"}),
+        ("inspect_timeline", {"subject": "a" + " " * 500}),
+        ("add_observation", {"text": "x" + " " * 60}),
+    ],
+)
+def test_control_chars_and_raw_length_rejected(stub, tool, args) -> None:
+    server = build_server(stub, max_observation_chars=50)
+    with pytest.raises(ToolError):
+        call(server, tool, args)
+    assert stub.calls == []
+
+
+def test_multiline_query_and_text_still_allowed(stub) -> None:
+    server = build_server(stub)
+    call(server, "search_memory", {"query": "a\nb"})
+    call(server, "add_observation", {"text": "line1\nline2"})
+    assert len(stub.calls) == 2
+
+
+def test_datetimes_reach_engine_as_utc(stub) -> None:
+    server = build_server(stub)
+    call(server, "search_memory", {"query": "x", "as_of": "2024-06-01T12:00:00+02:00"})
+    call(server, "add_observation", {"text": "x", "observed_at": "2024-06-01T12:00:00"})
+    as_of = stub.calls[0][2]["as_of"]
+    observed_at = stub.calls[1][2]["observed_at"]
+    assert as_of.utcoffset() == timedelta(0) and as_of.hour == 10
+    assert observed_at.utcoffset() == timedelta(0) and observed_at.hour == 12
+
+
+def test_parse_iso_normalizes_datetime_objects() -> None:
+    aware = datetime(2024, 6, 1, 12, tzinfo=timezone(timedelta(hours=2)))
+    out = mcp_server._parse_iso(aware)
+    assert isinstance(out, datetime) and out.hour == 10 and out.tzinfo is UTC
+    naive = mcp_server._parse_iso(datetime(2024, 6, 1, 12))
+    assert isinstance(naive, datetime) and naive.hour == 12 and naive.tzinfo is UTC
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_build_server_rejects_non_positive_max_observation_chars(stub, bad) -> None:
+    with pytest.raises(ValueError):
+        build_server(stub, max_observation_chars=bad)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        # Tester: NUL in every remaining string argument and more control chars.
+        ("add_observation", {"text": "ok", "observed_at": "2024-01-01T00:00:00\x00"}),
+        ("add_observation", {"text": "ok", "source": "src\t"}),
+        ("add_observation", {"text": "ok", "source": "src\r\n"}),
+        ("inspect_timeline", {"subject": "a\tb"}),
+        ("inspect_timeline", {"subject": "a", "predicate": "p\t"}),
+        ("inspect_timeline", {"subject": "a\x0c"}),
+        # Tester: raw whitespace padding past the cap for every capped string field.
+        ("inspect_timeline", {"subject": "a", "predicate": "p" + " " * 500}),
+        ("search_memory", {"query": "\t" * 2000 + "q"}),
+    ],
+)
+def test_more_control_chars_and_raw_padding_rejected(stub, tool, args) -> None:
+    server = build_server(stub, max_observation_chars=50)
+    with pytest.raises(ToolError):
+        call(server, tool, args)
+    assert stub.calls == []
+
+
 def test_engine_calls_run_off_event_loop_thread(stub) -> None:
     seen_threads: list[int] = []
     loop_thread: list[int] = []
