@@ -1,6 +1,7 @@
 """The ``LLMClient`` protocol and the one error its implementations raise (ADR-0003)."""
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
@@ -11,6 +12,10 @@ class LLMError(Exception):
 
 class LLMReplyError(LLMError):
     """The model answered, but its text is not the JSON object that was asked for."""
+
+
+class LLMTokenLimitError(LLMError):
+    """The model ran out of ``max_tokens`` before it produced a usable answer."""
 
 
 @runtime_checkable
@@ -43,3 +48,47 @@ def parse_json_object(text: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise LLMReplyError("the model reply is not a JSON object")
     return value
+
+
+_FENCE = re.compile(r"^\s*```[A-Za-z0-9_-]*[ \t]*\r?\n(.*?)\r?\n?```\s*$", re.DOTALL)
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    """Find the JSON object in a model reply.
+
+    Tries the whole text, then the text without a Markdown code fence, then the last balanced
+    top-level ``{...}`` in the text (for replies with prose around the object).
+    """
+    candidates = [text]
+    fenced = _FENCE.match(text)
+    if fenced:
+        candidates.append(fenced.group(1))
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict):
+            return value
+    found = _last_object(fenced.group(1) if fenced else text)
+    if found is None:
+        found = _last_object(text)
+    if found is None:
+        raise LLMReplyError("the model reply does not contain a JSON object")
+    return found
+
+
+def _last_object(text: str) -> dict[str, Any] | None:
+    decoder = json.JSONDecoder()
+    last: dict[str, Any] | None = None
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except (ValueError, RecursionError):
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(value, dict):
+            last = value
+        index = text.find("{", end)
+    return last
