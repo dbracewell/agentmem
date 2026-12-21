@@ -40,6 +40,12 @@ class LLMJudge:
         """For the run manifest."""
         return self._client.model_id
 
+    def close(self) -> None:
+        """Close the client, if it can be closed."""
+        close = getattr(self._client, "close", None)
+        if close is not None:
+            close()
+
     def judge(self, question: str, gold_answer: str, prediction: str) -> Verdict:
         """Grade one answer.
 

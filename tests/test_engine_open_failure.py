@@ -39,6 +39,7 @@ def test_manifest_failure_closes_router_and_store(fixed_clock, hashing_embedder,
             clock=fixed_clock,
             embedder=hashing_embedder,
             router=router,
+            own_router=True,
         )
 
     assert sorted(set(closed)) == ["router", "store"]
@@ -71,6 +72,7 @@ def test_failing_router_close_still_closes_store_and_keeps_original_error(
             clock=fixed_clock,
             embedder=hashing_embedder,
             router=router,
+            own_router=True,
         )
 
     assert "store" in closed

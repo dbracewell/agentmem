@@ -222,8 +222,75 @@ def test_create_system_selects_agentmem(monkeypatch, router, hashing_embedder):
 class FakeJudge:
     model_id = "fake-judge"
 
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
     def judge(self, question, gold_answer, prediction):
         return Verdict.CORRECT
+
+
+class FailsAfterClose(ScriptedLLM):
+    """A model that raises on any call after ``close()`` and counts its closes."""
+
+    def __init__(self):
+        super().__init__(model_id="scripted-x")
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def _next(self, call):
+        if self.closed:
+            raise RuntimeError("client is closed")
+        return super()._next(call)
+
+
+def test_three_items_with_resets_reach_the_model_and_close_the_router_once(hashing_embedder):
+    llm = FailsAfterClose()
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(), hashing_embedder, router)
+    for _ in range(3):
+        created.reset()
+        llm.queue(paris())
+        before = len(llm.calls)
+        created.ingest(INPUTS[:1])
+        assert len(llm.calls) > before
+        llm.queue(reply("Paris"))
+        assert created.answer("Where does Alice live?") == "Paris"
+        assert llm.closed == 0
+    created.close()
+    created.close()
+    assert llm.closed == 1
+
+
+def _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, judge, items):
+    monkeypatch.setitem(harness.BENCHMARKS, "fake", lambda path, limit: iter(items))
+    monkeypatch.setattr(harness, "create_embedder", lambda settings: hashing_embedder)
+    monkeypatch.setattr(harness.ModelRouter, "from_settings", lambda settings: router)
+    monkeypatch.setattr(harness, "create_judge", lambda settings: judge)
+    config = tmp_path / "cfg.toml"
+    config.write_text('[embedding]\nprovider = "hashing"\ndim = 64\n')
+    args = ["eval", "fake", "--system", "agentmem", "--config", str(config)]
+    return main([*args, "--out", str(tmp_path / "out")])
+
+
+def test_eval_closes_system_and_judge_once_also_when_the_run_raises(
+    monkeypatch, tmp_path, hashing_embedder
+):
+    llm = FailsAfterClose()
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    judge = FakeJudge()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("run failed")
+
+    monkeypatch.setattr(harness, "run_benchmark", boom)
+    assert _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, judge, []) == 1
+    assert llm.closed == 1
+    assert judge.closed == 1
 
 
 def test_eval_fake_runs_offline_with_the_agentmem_system(
