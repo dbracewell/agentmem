@@ -40,6 +40,7 @@ timeout = 120
 markers = [
     "model: needs a real local model or model endpoint (deselected by default)",
     "bench: needs downloaded benchmark datasets (deselected by default)",
+    "realdata: needs a real dataset file in eval/data/ (skips when it is missing)",
     "integration: slower test that crosses process or component boundaries",
 ]
 
