@@ -91,19 +91,51 @@ def test_chunks_ingested_without_a_model_are_extracted_once_a_model_is_configure
     assert [v.object for v in views] == ["Paris"]
 
 
-def test_configured_api_key_env_unset_exits_two_with_clean_message(project, capsys):
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("section", ["extraction", "gardener", "synthesis"])
+@pytest.mark.parametrize("command", ["ingest", "watch"])
+def test_non_loopback_model_without_a_key_exits_two(project, capsys, scheme, section, command):
+    url = f"{scheme}://models.example.test/v1"
+    extra = (
+        ""
+        if section == "extraction"
+        else '[models.extraction]\nbase_url = "http://localhost:9/v1"\n'
+    )
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        + extra
+        + f'[models.{section}]\nbase_url = "{url}"\nmodel = "m"\n'
+    )
+    with (project / "agentmem.toml").open("a") as config:
+        config.write(f'[[sources]]\npath = "{project}"\n')
+    (project / "a.md").write_text("x")
+    argv = ["--config", "agentmem.toml", command] + (["a.md"] if command == "ingest" else [])
+    assert main(argv) == 2
+    error = capsys.readouterr().err
+    assert "API key" in error
+    assert "models.example.test" not in error
+
+
+def test_implicit_remote_keyless_model_is_not_trusted(project, capsys):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.extraction]\nbase_url = "https://models.example.test/v1"\nmodel = "m"\n'
+    )
+    (project / "a.md").write_text("x")
+    assert main(["ingest", "a.md"]) != 0
+    assert "not trusted" in capsys.readouterr().err
+
+
+def test_configured_api_key_env_unset_exits_two_with_clean_message(project, capsys, monkeypatch):
     fake_value = "sup3r-KEY-value"
-    os.environ["TESTER_S059_KEY"] = fake_value
-    try:
-        (project / "agentmem.toml").write_text(
-            '[embedding]\nprovider = "hashing"\n'
-            '[models.extraction]\nbase_url = "http://localhost:9/v1"\n'
-            'api_key_env = "TESTER_S059_KEY_UNSET"\n'
-        )
-        (project / "a.md").write_text("x")
-        assert main(["--config", "agentmem.toml", "ingest", "a.md"]) == 2
-    finally:
-        del os.environ["TESTER_S059_KEY"]
+    monkeypatch.setenv("TESTER_S059_KEY", fake_value)
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.extraction]\nbase_url = "http://localhost:9/v1"\n'
+        'api_key_env = "TESTER_S059_KEY_UNSET"\n'
+    )
+    (project / "a.md").write_text("x")
+    assert main(["--config", "agentmem.toml", "ingest", "a.md"]) == 2
     error = capsys.readouterr().err
     assert "api_key_env" in error
     assert fake_value not in error
