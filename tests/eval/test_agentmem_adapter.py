@@ -47,9 +47,19 @@ INPUTS = (
 )
 
 
-def prompt_data(llm):
-    """The JSON data line of the last prompt."""
-    return json.loads(llm.prompts[-1].splitlines()[-3])
+def reply(text, claim_ids=()):
+    return {"answer": text, "claim_ids": list(claim_ids)}
+
+
+def shown(llm):
+    """The ``[claim_id, statement]`` pairs and the passages of the last synthesis prompt."""
+    prompt = llm.prompts[-1]
+    claims_part = prompt.split("Claims (id, statement):\n")[1]
+    claims_text, passages_text = claims_part.split("\n\nPassages:\n")
+    passages_text = passages_text.split("\n\nReply with")[0]
+    claims = [json.loads(line) for line in claims_text.splitlines() if line != "(none)"]
+    passages = [json.loads(line) for line in passages_text.splitlines() if line != "(none)"]
+    return claims, passages
 
 
 @pytest.fixture
@@ -77,11 +87,40 @@ def test_ingest_then_answer_contains_the_fact(system, llm):
     llm.queue(paris())
     system.reset()
     system.ingest(INPUTS[:1])
-    llm.queue("Alice lives in Paris.")
+    llm.queue(reply("Alice lives in Paris."))
     assert "Paris" in system.answer("Where does Alice live?")
-    data = prompt_data(llm)
-    assert data["question"] == "Where does Alice live?"
-    assert [f["object"] for f in data["facts"]] == ["Paris"]
+    assert '"Where does Alice live?"' in llm.prompts[-1]
+    claims, _ = shown(llm)
+    assert len(claims) == 1
+    assert "Paris" in claims[0][1]
+
+
+def test_citations_are_passed_through_and_invented_ids_dropped(system, llm):
+    llm.queue(paris())
+    system.reset()
+    system.ingest(INPUTS[:1])
+    llm.queue(reply("Paris"))
+    system.answer("Where does Alice live?")
+    claim_id = shown(llm)[0][0][0]
+    llm.queue(reply("Alice lives in Paris.", [claim_id, "invented"]))
+    result = system.answer_with_citations("Where does Alice live?")
+    assert result is not None
+    assert result.answer == "Alice lives in Paris."
+    assert result.cited_claim_ids == [claim_id]
+
+
+def test_a_synthesis_failure_gives_no_answer(system, llm):
+    llm.queue(paris())
+    system.reset()
+    system.ingest(INPUTS[:1])
+    llm.queue("not json")
+    assert system.answer("Where does Alice live?") == NO_ANSWER
+
+
+def test_adapter_holds_no_prompt_of_its_own():
+    from agentmem.eval.baselines import agentmem_adapter
+
+    assert not hasattr(agentmem_adapter, "_PROMPT")
 
 
 def test_as_of_returns_the_older_fact_after_a_contradiction(system, llm):
@@ -89,16 +128,17 @@ def test_as_of_returns_the_older_fact_after_a_contradiction(system, llm):
     system.reset()
     system.ingest(INPUTS)
 
-    llm.queue("Berlin")
+    llm.queue(reply("Berlin"))
     system.answer("Where does Alice live?")
-    current = prompt_data(llm)
-    assert [f["object"] for f in current["facts"] if f["valid_to"] is None] == ["Berlin"]
+    current, _ = shown(llm)
+    assert [text for _, text in current if "Berlin" in text and " to " not in text]
 
-    llm.queue("Paris")
+    llm.queue(reply("Paris"))
     system.answer("Where does Alice live?", BETWEEN)
-    past = prompt_data(llm)
-    assert [f["object"] for f in past["facts"]] == ["Paris"]
-    assert past["passages"] == []
+    past, passages = shown(llm)
+    assert len(past) == 1
+    assert "Paris" in past[0][1]
+    assert passages == []
 
 
 def test_reset_empties_the_store(system, llm):
@@ -125,9 +165,11 @@ def test_two_runs_do_not_leak_into_each_other(system, llm):
     system.reset()
     llm.queue(berlin())
     system.ingest(INPUTS[1:])
-    llm.queue("Alice lives in Berlin.")
+    llm.queue(reply("Alice lives in Berlin."))
     assert "Berlin" in system.answer("Where does Alice live?")
-    assert [f["object"] for f in prompt_data(llm)["facts"]] == ["Berlin"]
+    claims, _ = shown(llm)
+    assert len(claims) == 1
+    assert "Berlin" in claims[0][1]
 
 
 def test_as_of_answer_text_holds_the_older_fact(system, llm):
@@ -135,7 +177,7 @@ def test_as_of_answer_text_holds_the_older_fact(system, llm):
     llm.queue(paris(), berlin())
     system.reset()
     system.ingest(INPUTS)
-    llm.queue("Alice lived in Paris.")
+    llm.queue(reply("Alice lived in Paris."))
     assert "Paris" in system.answer("Where did Alice live?", BETWEEN)
 
 
@@ -202,7 +244,7 @@ def test_eval_fake_runs_offline_with_the_agentmem_system(
     monkeypatch.setattr(harness.ModelRouter, "from_settings", lambda settings: router)
     monkeypatch.setattr(harness, "create_judge", lambda settings: FakeJudge())
     # Per item: extraction, a community summary (Gardener), then synthesis.
-    llm.queue(paris(), "A summary.", "Paris", paris(), "A summary.", "Paris")
+    llm.queue(paris(), "A summary.", reply("Paris"), paris(), "A summary.", reply("Paris"))
     config = tmp_path / "cfg.toml"
     config.write_text('[embedding]\nprovider = "hashing"\ndim = 64\n')
     out = tmp_path / "out"
