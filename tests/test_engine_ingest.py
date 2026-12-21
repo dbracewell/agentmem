@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from agentmem.config import Settings
+from agentmem.config import Settings, load_settings
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
 from agentmem.models import Claim, ClaimStatus, Entity, GraphStats
@@ -221,3 +221,50 @@ def test_stats_counts_entities_merged_claims_and_versions(engine, tmp_path, fixe
         claim_versions=3,
         communities=0,
     )
+
+
+def _engine_for(settings, fixed_clock, hashing_embedder):
+    return MemoryEngine.open(settings, clock=fixed_clock, embedder=hashing_embedder)
+
+
+def test_loaded_custom_config_in_ingested_directory_is_skipped(
+    tmp_path, fixed_clock, hashing_embedder
+):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    config = notes / "custom.toml"
+    config.write_text('db_path = ":memory:"\n')
+    (notes / "note.md").write_text("Alice lives in Paris.")
+    (notes / "other.md").write_text("Bob lives in Rome.")
+    settings = load_settings(config)
+    assert settings.config_path == config.resolve()
+    assert "config_path" not in settings.model_dump()
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        report = engine.ingest_path(notes)
+        assert report.files_ingested == 2  # ordinary files next to the config still count
+        assert engine.stats().documents == 2
+
+
+def test_ingest_path_in_cache_dir_is_skipped(tmp_path, fixed_clock, hashing_embedder):
+    cache = tmp_path / "cache"
+    (cache / "model").mkdir(parents=True)
+    (cache / "model" / "README.md").write_text("cached readme")
+    settings = Settings(db_path=":memory:", embedding={"cache_dir": cache})
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        for target in (cache, cache / "model", cache / "model" / "README.md"):
+            report = engine.ingest_path(target)
+            assert report.files_ingested == 0
+            assert report.files_skipped == 1
+        assert engine.stats().documents == 0
+
+
+def test_source_inside_cache_dir_is_rejected(tmp_path):
+    cache = tmp_path / "cache"
+    (cache / "src").mkdir(parents=True)
+    with pytest.raises(ValueError, match="inside embedding.cache_dir"):
+        Settings(
+            db_path=":memory:",
+            embedding={"cache_dir": cache},
+            sources=[{"path": cache / "src"}],
+        )
