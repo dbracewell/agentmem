@@ -26,7 +26,7 @@ from agentmem.eval.baselines.vector_rag import VectorRAG
 from agentmem.eval.datasets import _common, drift, graphrag_bench, locomo, longmemeval
 from agentmem.eval.datasets.errors import clean
 from agentmem.eval.judge import create_judge
-from agentmem.eval.types import BenchItem, Verdict
+from agentmem.eval.types import BenchInput, BenchItem, Verdict
 from agentmem.llm.openai_compat import OpenAICompatibleClient
 from agentmem.llm.routing import ModelRouter
 
@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 DRIFT_CORPUS = Path("eval") / "corpora" / "drift"
 DEFAULT_OUT = Path("eval") / "runs"
 _MAX_ERROR = 300
+GROUPED_BENCHMARKS = frozenset({"graphrag-bench"})
+"""Benchmarks whose items carry a shared corpus: ingested once per corpus, not per item."""
 
 
 class EvalError(Exception):
@@ -136,12 +138,11 @@ def run_benchmark(
     latencies: list[float] = []
     errors = 0
     processed = 0
+    ingest = _IngestStats()
+    capped = (item for index, item in enumerate(stream) if limit is None or index < limit)
     with _open_private(results_dir / f"{benchmark}.jsonl") as file:
-        for item in stream:
-            if limit is not None and processed >= limit:
-                break
+        for item, line in _answered(benchmark, capped, system, judge, ingest):
             processed += 1
-            line = _run_item(item, system, judge)
             if line["error"] is not None:
                 errors += 1
             else:
@@ -173,6 +174,10 @@ def run_benchmark(
         "latency_p95_seconds": metrics.p95_latency(latencies),
         "throughput_items_per_second": metrics.throughput(processed, seconds),
         "vram_mib": metrics.probe_vram(),
+        "grouped_by_corpus": benchmark in GROUPED_BENCHMARKS,
+        "resets": ingest.resets,
+        "ingests": ingest.ingests,
+        "ingest_seconds": ingest.seconds,
     }
     manifest = {
         "benchmark": benchmark,
@@ -187,7 +192,72 @@ def run_benchmark(
     return RunResult(out, summary)
 
 
-def _run_item(item: BenchItem, system: MemorySystem, judge: Judge) -> dict[str, Any]:
+@dataclass
+class _IngestStats:
+    resets: int = 0
+    ingests: int = 0
+    seconds: float = 0.0
+
+
+def _answered(
+    benchmark: str,
+    items: Iterable[BenchItem],
+    system: MemorySystem,
+    judge: Judge,
+    stats: _IngestStats,
+) -> Iterator[tuple[BenchItem, dict[str, Any]]]:
+    """Each item with its result line, in the order of ``items``.
+
+    GraphRAG-Bench items share their corpus, so those are grouped: the system is reset and given
+    each corpus once, and the lines come out only when every item has been answered. Other
+    benchmarks reset and ingest per item and stream.
+    """
+    if benchmark not in GROUPED_BENCHMARKS:
+        for item in items:
+            yield item, _run_item(item, system, judge, stats)
+        return
+    ordered = list(items)
+    groups: dict[tuple[BenchInput, ...], list[int]] = {}
+    for index, item in enumerate(ordered):
+        groups.setdefault(item.inputs, []).append(index)
+    lines: dict[int, dict[str, Any]] = {}
+    for inputs, indexes in groups.items():
+        error = _prepare(system, inputs, stats)
+        for index in indexes:
+            lines[index] = _run_item(
+                ordered[index], system, judge, stats, prepared=True, error=error
+            )
+    for index, item in enumerate(ordered):
+        yield item, lines[index]
+
+
+def _prepare(
+    system: MemorySystem, inputs: tuple[BenchInput, ...], stats: _IngestStats
+) -> Exception | None:
+    """Reset ``system`` and ingest ``inputs``; the error if that failed."""
+    begun = time.perf_counter()
+    try:
+        stats.resets += 1
+        system.reset()
+        stats.ingests += 1
+        system.ingest(inputs)
+    except Exception as error:
+        logger.debug("ingest failed", exc_info=True)
+        return error
+    finally:
+        stats.seconds += time.perf_counter() - begun
+    return None
+
+
+def _run_item(
+    item: BenchItem,
+    system: MemorySystem,
+    judge: Judge,
+    stats: _IngestStats,
+    *,
+    prepared: bool = False,
+    error: Exception | None = None,
+) -> dict[str, Any]:
     line: dict[str, Any] = {
         "item_id": item.item_id,
         "question": item.question,
@@ -203,8 +273,12 @@ def _run_item(item: BenchItem, system: MemorySystem, judge: Judge) -> dict[str, 
     }
     try:
         begun = time.perf_counter()
-        system.reset()
-        system.ingest(item.inputs)
+        if error is not None:
+            raise error
+        if not prepared:
+            failure = _prepare(system, item.inputs, stats)
+            if failure is not None:
+                raise failure
         prediction = system.answer(item.question, item.as_of)
         latency = time.perf_counter() - begun
         line["prediction"] = prediction
