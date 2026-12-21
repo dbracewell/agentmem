@@ -163,6 +163,116 @@ def test_declared_oversize_content_length_is_rejected_without_reading_body(monke
     assert KEY not in text_of(caught.value)
 
 
+def test_slow_trickle_exceeding_total_timeout_raises(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    now = [100.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    produced = []
+    calls = []
+
+    def body():
+        for _ in range(100):
+            produced.append(1)
+            now[0] += 3  # each chunk arrives within the per-read timeout
+            yield b" "
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=body())
+
+    llm = make(handler, timeout_seconds=10, api_key=KEY)
+    with pytest.raises(LLMError, match="timed out") as caught:
+        llm.complete("hi")
+    assert len(calls) == 1
+    assert len(produced) < 10
+    assert KEY not in text_of(caught.value)
+    assert KEY not in caplog.text
+
+
+def test_total_timeout_exceeded_as_stream_finishes_raises(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    payload = json.dumps(OK).encode()
+
+    def body():
+        yield payload
+        now[0] += 11  # crosses the deadline right before EOF
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=body())
+
+    llm = make(handler, timeout_seconds=10)
+    with pytest.raises(LLMError, match="timed out"):
+        llm.complete("hi")
+    assert len(calls) == 1
+
+
+def test_fast_stream_within_total_timeout_succeeds(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    payload = json.dumps(OK).encode()
+
+    def body():
+        for i in range(0, len(payload), 10):
+            now[0] += 0.1
+            yield payload[i : i + 10]
+
+    llm = make(lambda r: httpx.Response(200, content=body()), timeout_seconds=10)
+    assert llm.complete("hi") == "hello"
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br", "GZIP", "identity, gzip"])
+def test_content_encoding_other_than_identity_is_refused_without_decoding(encoding):
+    produced = []
+
+    def body():
+        produced.append(1)
+        yield zlib.compress(b"x")
+
+    llm = make(
+        lambda r: httpx.Response(200, headers={"content-encoding": encoding}, content=body())
+    )
+    with pytest.raises(LLMError, match="content encoding"):
+        llm.complete("hi")
+    assert produced == []
+
+
+def test_multiple_content_encoding_headers_with_gzip_are_refused():
+    produced = []
+
+    def body():
+        produced.append(1)
+        yield zlib.compress(b"x")
+
+    headers = [("content-encoding", "identity"), ("content-encoding", "gzip")]
+    llm = make(lambda r: httpx.Response(200, headers=headers, content=body()))
+    with pytest.raises(LLMError, match="content encoding"):
+        llm.complete("hi")
+    assert produced == []
+
+
+def test_streaming_response_uses_iter_raw_not_iter_bytes(monkeypatch):
+    def fail_iter_bytes(self, chunk_size=None):
+        raise AssertionError("iter_bytes must not be used for unconsumed streams")
+
+    monkeypatch.setattr(httpx.Response, "iter_bytes", fail_iter_bytes)
+    payload = json.dumps(OK).encode()
+
+    def body():
+        yield payload
+
+    llm = make(lambda r: httpx.Response(200, content=body()))
+    assert llm.complete("hi") == "hello"
+
+
+def test_identity_content_encoding_is_accepted():
+    llm = make(lambda r: httpx.Response(200, headers={"content-encoding": "identity"}, json=OK))
+    assert llm.complete("hi") == "hello"
+
+
 def test_compressed_response_expanding_over_cap_raises_without_reading_it_all(monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(openai_compat, "_MAX_RESPONSE_BYTES", 1000)
@@ -192,9 +302,9 @@ def test_compressed_response_expanding_over_cap_raises_without_reading_it_all(mo
         ),
         api_key=KEY,
     )
-    with pytest.raises(LLMError, match="size limit") as caught:
+    with pytest.raises(LLMError, match="content encoding") as caught:
         llm.complete("hi")
-    assert len(produced) < len(parts) // 2
+    assert produced == []
     assert KEY not in text_of(caught.value)
     assert KEY not in caplog.text
 
