@@ -18,6 +18,7 @@ from agentmem.config import (
     DEFAULT_CONFIG_FILE,
     ConfigError,
     Settings,
+    SettingsValidationError,
     TieringMode,
     expand_user,
     load_settings,
@@ -463,7 +464,10 @@ def _load(args: argparse.Namespace) -> Settings:
         ablation["tiering_mode"] = args.tiering_mode
     if ablation:
         overrides["ablation"] = ablation
-    return load_settings(args.config, overrides=overrides)
+    try:
+        return load_settings(args.config, overrides=overrides)
+    except SettingsValidationError as error:
+        raise _UsageError(str(error)) from None
 
 
 def _write_config(path: Path, db_path: str | None) -> bool:
