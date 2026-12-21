@@ -589,7 +589,12 @@ class MemoryEngine:
 
     def undo_merge(self, merge_id: str) -> MergeRecord:
         """Undo a merge. Raise ``MergeError`` for an unknown or already undone merge."""
-        return dedup.undo(self._store, merge_id, registry=self._predicates)
+        return dedup.undo(
+            self._store,
+            merge_id,
+            registry=self._predicates,
+            overwrite_only=self.settings.ablation.overwrite_only,
+        )
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""

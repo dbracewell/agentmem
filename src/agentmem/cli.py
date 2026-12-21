@@ -294,7 +294,7 @@ def _eval(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 0:
         print("agentmem: error: --limit must not be negative", file=sys.stderr)
         return 2
-    settings = load_settings(args.eval_config or args.config)
+    settings = _load(args, args.eval_config or args.config)
     if args.system:
         settings = settings.model_copy(
             update={"eval": settings.eval.model_copy(update={"system": args.system})}
@@ -453,7 +453,7 @@ def _open_engine(settings: Settings) -> MemoryEngine:
         raise
 
 
-def _load(args: argparse.Namespace) -> Settings:
+def _load(args: argparse.Namespace, config: str | os.PathLike[str] | None = None) -> Settings:
     overrides: dict[str, object] = {"db_path": args.db}
     ablation: dict[str, object] = {}
     if args.disable_gardener:
@@ -465,7 +465,7 @@ def _load(args: argparse.Namespace) -> Settings:
     if ablation:
         overrides["ablation"] = ablation
     try:
-        return load_settings(args.config, overrides=overrides)
+        return load_settings(config if config is not None else args.config, overrides=overrides)
     except SettingsValidationError as error:
         raise _UsageError(str(error)) from None
 
