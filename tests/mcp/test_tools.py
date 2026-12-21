@@ -337,7 +337,7 @@ def test_main_configures_logging_runs_stdio_and_closes_engine(monkeypatch) -> No
 
     monkeypatch.setattr(mcp_server, "configure_logging", lambda: events.append("log"))
     monkeypatch.setattr("agentmem.config.load_settings", lambda: FakeSettings())
-    monkeypatch.setattr("agentmem.engine.MemoryEngine.open", lambda settings: FakeEngine())
+    monkeypatch.setattr("agentmem.cli._open_engine", lambda settings: FakeEngine())
 
     def fake_build(engine: Any, *, max_observation_chars: int) -> FakeServer:
         events.append(("build", max_observation_chars))

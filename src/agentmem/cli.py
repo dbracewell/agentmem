@@ -31,7 +31,7 @@ from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.llm.base import LLMError
-from agentmem.llm.routing import build_router
+from agentmem.llm.routing import TaskClass, build_router
 from agentmem.logging import configure_logging
 from agentmem.models import ClaimStatus, IngestReport
 from agentmem.store.base import StoreError
@@ -249,7 +249,7 @@ def _serve(args: argparse.Namespace) -> int:
     from agentmem.mcp_server import build_server
 
     settings = _load(args)
-    with MemoryEngine.open(settings) as engine:
+    with _open_engine(settings) as engine:
         watcher: SourceWatcher | None = None
         reconciler: threading.Thread | None = None
         gardener = None if settings.ablation.disable_gardener else engine.gardener()
@@ -337,7 +337,7 @@ def _garden(args: argparse.Namespace) -> int:
         print("gardener is disabled: no jobs run")
         return 0
     failed = False
-    with MemoryEngine.open(settings) as engine:
+    with _open_engine(settings) as engine:
         for run in engine.run_gardener_once(names).runs:
             if run.error:
                 failed = True
@@ -375,7 +375,7 @@ def _merges_undo(args: argparse.Namespace) -> int:
 
 
 def _query(args: argparse.Namespace) -> int:
-    with MemoryEngine.open(_load(args)) as engine:
+    with _open_engine(_load(args)) as engine:
         result = engine.search(args.text, as_of=args.as_of, known_at=args.known_at)
     if args.debug:
         route = f"{result.route} (fell back from {result.query_type})" if result.fell_back else ""
@@ -416,7 +416,7 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _timeline(args: argparse.Namespace) -> int:
-    with MemoryEngine.open(_load(args)) as engine:
+    with _open_engine(_load(args)) as engine:
         result = engine.timeline(args.subject, args.predicate)
     if result.canonical_name is None:
         _error(f"subject not found: {_printable(args.subject)}")
@@ -444,7 +444,8 @@ def _open_engine(settings: Settings) -> MemoryEngine:
     except ConfigError as error:
         raise _UsageError(str(error)) from None
     try:
-        return MemoryEngine.open(settings, router=router)
+        synthesis = router.client(TaskClass.SYNTHESIS) if router is not None else None
+        return MemoryEngine.open(settings, router=router, synthesis_llm=synthesis)
     except BaseException:
         if router is not None:
             router.close()
