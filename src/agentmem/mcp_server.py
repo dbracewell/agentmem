@@ -249,11 +249,11 @@ def build_server(
 
 def main() -> None:
     """Open the engine from the configuration and serve MCP on stdio."""
+    from agentmem.cli import _open_engine
     from agentmem.config import load_settings
-    from agentmem.engine import MemoryEngine
 
     configure_logging()
-    engine = MemoryEngine.open(load_settings())
+    engine = _open_engine(load_settings())
     try:
         server = build_server(engine, max_observation_chars=engine.settings.max_observation_chars)
         server.run("stdio")
