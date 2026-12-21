@@ -28,6 +28,9 @@ def test_loopback(host: str) -> None:
         "[0:0:0:0:0:0:0:1]",
         "::FFFF:127.0.0.1",  # upper-case hex
         "::1%lo",  # IPv6 zone id is ignored
+        "::1%lo0",
+        "[::1%lo0]",
+        "localhost.",  # trailing dot is the same DNS name
         "LOCALHOST.",  # trailing dot
         " 127.0.0.1 ",  # surrounding whitespace
     ],
@@ -51,6 +54,12 @@ def test_not_loopback(host: str) -> None:
         "127.0.0.1.evil.com",
         ".",
         "0x7f000001",  # not accepted by ipaddress, so not trusted as loopback
+        "localhost%evil.com",  # zones apply to IPv6 literals only
+        "127.0.0.1%lo0",
+        "::1%",  # empty zone
+        "[[::1]]",  # exactly one bracket pair is stripped
+        "[::1",
+        "::1]",
     ],
 )
 def test_not_loopback_extra_forms(host: str) -> None:
