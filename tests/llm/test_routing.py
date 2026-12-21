@@ -288,3 +288,37 @@ def test_from_settings_closes_built_clients_and_redacts_secrets_on_error(monkeyp
 
     assert closed == ["small-extraction", "small-gardener"]
     assert secret not in "".join(traceback.format_exception(caught.value))
+
+
+def test_build_router_uses_the_configured_endpoint_and_model(monkeypatch):
+    from agentmem.llm import routing
+
+    built = []
+
+    def factory(model, **_):
+        built.append(model)
+        return ScriptedLLM(model_id=model.model)
+
+    monkeypatch.setattr(routing, "OpenAICompatibleClient", factory)
+    settings = load_settings(
+        env={},
+        overrides={"models": {"extraction": {"base_url": "http://localhost:9/v1", "model": "m-x"}}},
+    )
+    router = routing.build_router(settings)
+    assert router is not None
+    assert router.client(TaskClass.EXTRACTION).model_id == "m-x"
+    assert [m.base_url for m in built if m.model == "m-x"] == ["http://localhost:9/v1"]
+
+
+def test_build_router_is_none_without_a_configured_model():
+    from agentmem.llm.routing import build_router
+
+    assert build_router(load_settings(env={})) is None
+
+
+def test_build_router_rejects_a_mode_without_its_large_model():
+    from agentmem.llm.routing import build_router
+
+    settings = load_settings(env={}, overrides={"ablation": {"tiering_mode": "tiered"}})
+    with pytest.raises(ConfigError, match="large model"):
+        build_router(settings)

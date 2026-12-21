@@ -31,6 +31,7 @@ from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.llm.base import LLMError
+from agentmem.llm.routing import build_router
 from agentmem.logging import configure_logging
 from agentmem.models import ClaimStatus, IngestReport
 from agentmem.store.base import StoreError
@@ -59,6 +60,10 @@ dim = 384
 # base_url = "http://localhost:8080/v1"
 # model = "qwen2.5-7b-instruct"
 """
+
+
+class _UsageError(Exception):
+    """A usage problem, such as an unusable model configuration: exit code 2."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -176,6 +181,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return args.run(args)
+    except _UsageError as error:
+        _error(str(error))
+        return 2
     except (ConfigError, StoreError, EmbedderError, OSError) as error:
         _error(str(error))
     except Exception as error:
@@ -199,7 +207,7 @@ def _init(args: argparse.Namespace) -> int:
 def _ingest(args: argparse.Namespace) -> int:
     total_failed = False
     config = args.config or DEFAULT_CONFIG_FILE
-    with MemoryEngine.open(_load(args)) as engine:
+    with _open_engine(_load(args)) as engine:
         for path in args.paths:
             try:
                 report = engine.ingest_path(path, skip=[config])
@@ -220,7 +228,7 @@ def _watch(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    with MemoryEngine.open(settings) as engine:
+    with _open_engine(settings) as engine:
         watcher = SourceWatcher(
             engine, settings.sources, debounce_seconds=settings.ingest.debounce_seconds
         )
@@ -427,6 +435,20 @@ def _timeline(args: argparse.Namespace) -> int:
             f"{_printable(c.object)}{marker}"
         )
     return 0
+
+
+def _open_engine(settings: Settings) -> MemoryEngine:
+    """Open the engine with the model router the settings describe (none: chunks stay pending)."""
+    try:
+        router = build_router(settings)
+    except ConfigError as error:
+        raise _UsageError(str(error)) from None
+    try:
+        return MemoryEngine.open(settings, router=router)
+    except BaseException:
+        if router is not None:
+            router.close()
+        raise
 
 
 def _load(args: argparse.Namespace) -> Settings:

@@ -407,11 +407,8 @@ def _check_implicit_file(
         replaced = "base_url" in _table(_table(above, "models"), name)
         if model is None or "base_url" not in table or replaced:
             continue
-        has_key = model.api_key_env is not None or (
-            model.api_key is not None and bool(model.api_key.get_secret_value().strip())
-        )
-        if has_key and not _is_loopback(model.base_url):
-            problems.append(f"  models.{name}.base_url is not loopback but an API key is set")
+        if not _is_loopback(model.base_url):
+            problems.append(f"  models.{name}.base_url is not loopback")
     if problems:
         raise ConfigError(
             f"./{DEFAULT_CONFIG_FILE} was picked up from the working directory and is not "
