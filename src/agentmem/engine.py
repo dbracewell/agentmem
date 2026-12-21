@@ -169,9 +169,13 @@ class MemoryEngine:
                 )
             )
         except Exception:
-            if router is not None:
-                router.close()
-            store.close()
+            try:
+                if router is not None:
+                    router.close()
+            except Exception:
+                logger.exception("closing the model router failed")
+            finally:
+                store.close()
             raise
         return engine
 
@@ -207,6 +211,9 @@ class MemoryEngine:
             skipped.add(os.path.realpath(config_path))
         if self._in_cache(target):
             logger.info("skipping %r: it is in the model cache", target)
+            return IngestReport(files_skipped=1)
+        if not os.path.isdir(target) and os.path.realpath(target) in skipped:
+            logger.info("skipping %r: it is a skipped file", target)
             return IngestReport(files_skipped=1)
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file

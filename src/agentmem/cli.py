@@ -183,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return args.run(args)
     except _UsageError as error:
-        _error(str(error))
+        _error(" ".join(str(error).split()))
         return 2
     except (ConfigError, StoreError, EmbedderError, OSError) as error:
         _error(str(error))

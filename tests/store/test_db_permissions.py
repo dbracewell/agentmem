@@ -194,6 +194,138 @@ def test_spill_files_are_owner_only_after_a_commit(tmp_path: Path) -> None:
 
 
 @posix_only
+def test_spill_sweep_does_not_follow_a_symlink_to_a_directory(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        loose = outside / "loose.txt"
+        loose.write_bytes(b"keep")
+        loose.chmod(0o666)
+        (scratch / "linkdir").symlink_to(outside, target_is_directory=True)
+        with store.transaction() as cursor:
+            cursor.execute("CREATE TABLE probe (i INTEGER)")
+        assert _mode(outside) == 0o755
+        assert _mode(loose) == 0o666
+
+
+@posix_only
+def test_spill_sweep_continues_after_a_vanished_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        files = [scratch / f"spill{i}.tmp" for i in range(4)]
+        for file in files:
+            file.write_bytes(b"x")
+            file.chmod(0o666)
+        real_open = os.open
+
+        def flaky(name: Any, *args: Any, **kwargs: Any) -> int:
+            if name == "spill1.tmp":
+                raise FileNotFoundError(name)
+            return real_open(name, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", flaky)
+        store._tighten_spill()
+        monkeypatch.undo()
+        modes = {file.name: _mode(file) for file in files}
+        assert modes["spill1.tmp"] == 0o666
+        assert {m for n, m in modes.items() if n != "spill1.tmp"} == {0o600}
+
+
+@posix_only
+def test_spill_files_of_a_rolled_back_write_are_tightened(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        spill = scratch / "spill.tmp"
+        spill.write_bytes(b"claim data")
+        spill.chmod(0o666)
+        with pytest.raises(RuntimeError), store.transaction():
+            raise RuntimeError("abort")
+        assert _mode(spill) == 0o600
+
+
+@posix_only
+def test_spill_sweep_continues_after_a_vanished_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        subdirs = [scratch / f"sub{i}" for i in range(3)]
+        spill_files: dict[str, Path] = {}
+        for subdir in subdirs:
+            subdir.mkdir()
+            subdir.chmod(0o755)
+            spill = subdir / "spill.tmp"
+            spill.write_bytes(b"x")
+            spill.chmod(0o666)
+            spill_files[subdir.name] = spill
+        real_open = os.open
+        vanished: list[str] = []
+
+        def flaky(name: Any, *args: Any, **kwargs: Any) -> int:
+            if name in spill_files and not vanished:
+                vanished.append(name)
+                raise FileNotFoundError(name)
+            return real_open(name, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", flaky)
+        store._tighten_spill()
+        monkeypatch.undo()
+        assert len(vanished) == 1
+        skipped = vanished[0]
+        assert _mode(scratch / skipped) == 0o755
+        assert _mode(spill_files[skipped]) == 0o666
+        for name, spill in spill_files.items():
+            if name != skipped:
+                assert _mode(scratch / name) == 0o700
+                assert _mode(spill) == 0o600
+
+
+@posix_only
+def test_spill_sweep_does_not_follow_a_symlinked_scratch_directory(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        loose = outside / "loose.txt"
+        loose.write_bytes(b"keep")
+        loose.chmod(0o666)
+        scratch = Path(f"{path}.tmp")
+        if scratch.exists():
+            scratch.rmdir()
+        scratch.symlink_to(outside, target_is_directory=True)
+        store._tighten_spill()
+        assert _mode(outside) == 0o755
+        assert _mode(loose) == 0o666
+
+
+@posix_only
+def test_spill_files_of_a_failed_sql_write_are_tightened(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    with DuckDBStore(str(path)) as store:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        spill = scratch / "spill.tmp"
+        spill.write_bytes(b"claim data")
+        spill.chmod(0o666)
+        with pytest.raises(StoreError), store.transaction() as cursor:
+            cursor.execute("SELECT * FROM does_not_exist")
+        assert _mode(spill) == 0o600
+
+
+@posix_only
 def test_pre_existing_sidecar_keeps_its_mode(tmp_path: Path) -> None:
     path = tmp_path / "db" / "mem.duckdb"
     path.parent.mkdir()

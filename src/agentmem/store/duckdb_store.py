@@ -6,6 +6,7 @@ and writes through its own cursor (architecture §7).
 
 import json
 import os
+import stat
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -67,6 +68,45 @@ _PROVENANCE_QUERIES: Mapping[str, str] = {
 _READ_ONLY_META = frozenset({"schema_version", "embed_model_id", "embed_dim"})
 _VERSION_FIELDS = frozenset({"version_id", "claim_id", "tx_from", "tx_to"})
 _CLAIM_COLUMNS = tuple(Claim.model_fields)
+
+
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_MAX_SPILL_DEPTH = 32
+
+
+def _tighten_directory(fd: int, depth: int) -> None:
+    """chmod the open directory ``fd`` to 0o700 and its entries (0o700 / 0o600), by fd.
+
+    Symlinks are never followed (O_NOFOLLOW); an error on one entry skips only that entry.
+    """
+    os.fchmod(fd, 0o700)
+    try:
+        entries = list(os.scandir(fd))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if depth >= _MAX_SPILL_DEPTH:
+                    continue
+                child = os.open(entry.name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=fd)
+                try:
+                    _tighten_directory(child, depth + 1)
+                finally:
+                    os.close(child)
+            elif entry.is_file(follow_symlinks=False):
+                child = os.open(entry.name, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK, dir_fd=fd)
+                try:
+                    if stat.S_ISREG(os.fstat(child).st_mode):
+                        os.fchmod(child, 0o600)
+                finally:
+                    os.close(child)
+        except OSError:
+            continue  # vanished or unreadable; keep tightening the rest
 
 
 class DuckDBStore:
@@ -156,22 +196,18 @@ class DuckDBStore:
         """Backstop: DuckDB creates `<db>.tmp/` spill files lazily, under the process umask."""
         if os.name != "posix" or self._database == MEMORY:
             return
-        scratch = Path(f"{self._database}.tmp")
+        scratch = f"{self._database}.tmp"
         try:
-            if scratch.is_symlink() or not scratch.is_dir():
-                return
-            scratch.chmod(0o700)
-            for root, directories, files in os.walk(scratch, followlinks=False):
-                for name in directories:
-                    child = Path(root, name)
-                    if not child.is_symlink():
-                        child.chmod(0o700)
-                for name in files:
-                    child = Path(root, name)
-                    if not child.is_symlink():
-                        child.chmod(0o600)
+            # O_NOFOLLOW: a symlinked scratch directory is refused, never chmod'ed through.
+            fd = os.open(scratch, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
+        except OSError:
+            return  # absent, a symlink, or unreadable
+        try:
+            _tighten_directory(fd, 0)
         except OSError:
             pass  # best effort; spill files come and go
+        finally:
+            os.close(fd)
 
     def close(self) -> None:
         with self._write_lock, self._cursor_lock:
@@ -217,8 +253,6 @@ class DuckDBStore:
             try:
                 yield cursor
                 cursor.commit()
-                self._tighten_wal()
-                self._tighten_spill()
             except BaseException as error:
                 cursor.rollback()
                 if isinstance(error, duckdb.Error):
@@ -226,6 +260,9 @@ class DuckDBStore:
                 raise
             finally:
                 self._local.in_transaction = False
+                # Also after a rollback: the failed write may have spilled to `<db>.tmp/`.
+                self._tighten_wal()
+                self._tighten_spill()
 
     def _rows(self, sql: str, parameters: Sequence[Any] = ()) -> list[dict[str, Any]]:
         cursor = self._cursor()

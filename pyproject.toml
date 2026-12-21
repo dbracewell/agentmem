@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 embed = ["fastembed"]
-dev = ["mypy", "pytest", "pytest-cov", "pytest-timeout", "ruff"]
+dev = ["mypy", "pytest", "pytest-cov", "pytest-timeout", "pyyaml", "ruff", "types-pyyaml"]
 
 [project.scripts]
 agentmem = "agentmem.cli:main"
