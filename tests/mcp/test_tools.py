@@ -356,9 +356,15 @@ def test_main_configures_logging_runs_stdio_and_closes_engine(monkeypatch) -> No
     [
         ("add_observation", {"text": "x", "observed_at": "0001-01-01T00:00:00+14:00"}),
         ("search_memory", {"query": "x", "as_of": "0001-01-01T00:00:00+14:00"}),
+        ("add_observation", {"text": "x", "observed_at": "9999-12-31T23:59:59-14:00"}),
+        ("search_memory", {"query": "x", "as_of": "9999-12-31T23:59:59-14:00"}),
         ("add_observation", {"text": "bad \ud800 text"}),
+        ("add_observation", {"text": "ok", "source": "s\ud800"}),
+        ("add_observation", {"text": "ok", "observed_at": "2024-01-01\ud800"}),
         ("search_memory", {"query": "bad \udfff"}),
+        ("search_memory", {"query": "ok", "as_of": "2024-01-01\udfff"}),
         ("inspect_timeline", {"subject": "a\ud800"}),
+        ("inspect_timeline", {"subject": "a", "predicate": "p\ud800"}),
     ],
 )
 def test_extreme_dates_and_lone_surrogates_are_invalid_input(stub, tool, args) -> None:
@@ -366,6 +372,18 @@ def test_extreme_dates_and_lone_surrogates_are_invalid_input(stub, tool, args) -
     with pytest.raises(ToolError, match="invalid input"):
         call(server, tool, args)
     assert stub.calls == []
+
+
+@pytest.mark.parametrize(
+    "extreme",
+    [
+        datetime(1, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=14))),
+        datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-14))),
+    ],
+)
+def test_parse_iso_rejects_overflowing_datetime_objects(extreme: datetime) -> None:
+    with pytest.raises(ValueError, match="date is out of range"):
+        mcp_server._parse_iso(extreme)
 
 
 @pytest.mark.parametrize(
@@ -377,3 +395,24 @@ def test_every_str_field_on_input_models_has_a_length_cap(model) -> None:
             continue
         caps = [m.max_length for m in info.metadata if hasattr(m, "max_length")]
         assert caps and caps[0], f"{model.__name__}.{name} has no max_length"
+
+
+def test_every_input_model_subclass_caps_str_fields() -> None:
+    pending = list(mcp_server._Input.__subclasses__())
+    seen = set()
+    while pending:
+        model = pending.pop()
+        if model in seen:
+            continue
+        seen.add(model)
+        pending.extend(model.__subclasses__())
+        for name, info in model.model_fields.items():
+            if "str" not in str(info.annotation):
+                continue
+            caps = [
+                m.max_length
+                for m in info.metadata
+                if hasattr(m, "max_length") and isinstance(m.max_length, int) and m.max_length > 0
+            ]
+            assert caps, f"{model.__name__}.{name} has no positive max_length"
+    assert {mcp_server.SearchInput, mcp_server.ObservationInput, mcp_server.TimelineInput} <= seen

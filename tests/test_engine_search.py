@@ -128,10 +128,77 @@ def test_search_clamps_k_to_the_server_maximum(engine, llm):
     assert engine.search("Alice", k=10**9) == engine.search("Alice", k=100)
 
 
+def test_search_forwards_clamped_k_to_every_route(engine, monkeypatch):
+    seen: list[tuple[str, int]] = []
+    real_retrieve = engine._retriever.retrieve
+    real_temporal = engine._search_temporal
+    real_global = engine._search_global
+
+    def spy_retrieve(query, k=10, as_of=None, known_at=None):
+        seen.append(("retrieve", k))
+        return real_retrieve(query, k=k, as_of=as_of, known_at=known_at)
+
+    def spy_temporal(query, k, as_of, known_at):
+        seen.append(("temporal", k))
+        return real_temporal(query, k, as_of, known_at)
+
+    def spy_global(query, k):
+        seen.append(("global", k))
+        return real_global(query, k)
+
+    monkeypatch.setattr(engine._retriever, "retrieve", spy_retrieve)
+    monkeypatch.setattr(engine, "_search_temporal", spy_temporal)
+    monkeypatch.setattr(engine, "_search_global", spy_global)
+
+    engine.search("Alice", k=10**9, mode="hybrid")
+    engine.search("Alice", k=101, mode="hybrid")
+    engine.search("Alice", k=5, mode="hybrid")
+    engine.search("When did Alice move to Paris?", k=10**9)
+    engine.search("Summarize the main themes overall", k=10**9)
+
+    assert ("retrieve", 100) in seen
+    assert seen.count(("retrieve", 100)) >= 2
+    assert ("retrieve", 5) in seen
+    assert all(k <= 100 for _, k in seen)
+    assert ("temporal", 100) in seen
+    assert ("global", 100) in seen
+
+
 def test_observation_source_is_stripped_and_capped(engine, llm):
     llm.queue({"claims": [claim("Paris", TEXT)]})
     engine.add_observation(TEXT, source="  " + "s" * 300 + "  ")
     assert [s.root_path for s in engine._store.list_sources()] == ["s" * 200]
+
+
+def test_observation_source_normalization_details(engine, llm):
+    from agentmem import engine as engine_mod
+    from agentmem import mcp_server
+
+    assert engine_mod.MAX_SOURCE_CHARS == mcp_server.MAX_SOURCE_CHARS == 200
+
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    first = engine.add_observation(TEXT, source="  " + "s" * 300 + "  ")
+    doc = engine._store.get_current_document(f"observation:{first.observation_id}")
+    assert doc is not None
+    assert doc.metadata["source"] == "s" * 200
+
+    # A padded source matching the same capped string reuses the existing source row.
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    engine.add_observation(TEXT, source=" " + "s" * 200 + " ")
+    assert [s.root_path for s in engine._store.list_sources()] == ["s" * 200]
+
+    # Stripping happens before capping, so heavy leading whitespace doesn't truncate the name.
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    second = engine.add_observation(TEXT, source=" " * 250 + "chat")
+    doc2 = engine._store.get_current_document(f"observation:{second.observation_id}")
+    assert doc2 is not None and doc2.metadata["source"] == "chat"
+    assert sorted(s.root_path for s in engine._store.list_sources()) == ["chat", "s" * 200]
+
+    # Whitespace-only source fails validation and writes nothing.
+    before = engine.stats()
+    with pytest.raises(ValueError, match="source must not be empty"):
+        engine.add_observation(TEXT, source="   \t\n  ")
+    assert engine.stats() == before
 
 
 def test_search_validation(engine):
