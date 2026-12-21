@@ -51,6 +51,7 @@ class OpenAICompatibleClient:
         self._timeout = float(settings.timeout_seconds)
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
+        self._retry_json_object = settings.structured_output == "json_schema"
         self._extra_body = copy.deepcopy(settings.extra_body)
         # The client reads one JSON reply, never a stream, whatever the config says.
         self._extra_body.pop("stream", None)
@@ -88,7 +89,13 @@ class OpenAICompatibleClient:
             "type": "json_schema",
             "json_schema": {"name": "response", "schema": dict(schema)},
         }
-        reply = self._request(prompt, max_tokens, response_format=response_format)
+        try:
+            reply = self._request(prompt, max_tokens, response_format=response_format)
+        except _HTTPStatusError as error:
+            if not (self._retry_json_object and error.status in (400, 422)):
+                raise
+            # One retry only: a second failure propagates as LLMError.
+            reply = self._request(prompt, max_tokens, response_format={"type": "json_object"})
         try:
             return extract_json_object(reply.text)
         except LLMReplyError:
@@ -139,7 +146,7 @@ class OpenAICompatibleClient:
             except httpx.HTTPError as error:
                 raise LLMError(f"the model request failed ({type(error).__name__})") from None
         if not 200 <= status < 300:
-            raise LLMError(f"the model server returned HTTP {status}")
+            raise _HTTPStatusError(status)
         reply = _read_reply(data, budget)
         if reply.finish_reason == "length":
             _log.warning("the model reply was cut off at max_tokens (%d)", budget)
@@ -179,6 +186,12 @@ class OpenAICompatibleClient:
 
 class _ResponseTooLarge(Exception):
     pass
+
+
+class _HTTPStatusError(LLMError):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"the model server returned HTTP {status}")
+        self.status = status
 
 
 class _Reply(NamedTuple):
