@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
@@ -72,23 +73,41 @@ def extract_json_object(text: str) -> dict[str, Any]:
             return value
     found = _last_object(fenced.group(1) if fenced else text)
     if found is None:
-        found = _last_object(text)
-    if found is None:
         raise LLMReplyError("the model reply does not contain a JSON object")
     return found
 
 
+_MAX_SPAN_TRIES = 8
+
+
 def _last_object(text: str) -> dict[str, Any] | None:
-    decoder = json.JSONDecoder()
-    last: dict[str, Any] | None = None
-    index = text.find("{")
-    while index != -1:
+    """The last balanced ``{...}`` in ``text`` that parses as a JSON object.
+
+    One linear pass finds the balanced spans (tracking JSON strings only inside braces, so
+    quotes in prose are ignored); only the last few are decoded, so cost stays linear.
+    """
+    stack: list[int] = []
+    spans: deque[tuple[int, int]] = deque(maxlen=_MAX_SPAN_TRIES)
+    in_string = escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = bool(stack)
+        elif char == "{":
+            stack.append(index)
+        elif char == "}" and stack:
+            spans.append((stack.pop(), index + 1))
+    for start, end in reversed(spans):
         try:
-            value, end = decoder.raw_decode(text, index)
+            value = json.loads(text[start:end])
         except (ValueError, RecursionError):
-            index = text.find("{", index + 1)
             continue
         if isinstance(value, dict):
-            last = value
-        index = text.find("{", end)
-    return last
+            return value
+    return None

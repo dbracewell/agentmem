@@ -19,6 +19,7 @@ from agentmem.llm.openai_compat import OpenAICompatibleClient, _read_reply, _Rep
 
 KEY = "sk-reasoning-SECRET-456"
 SCHEMA = {"type": "object"}
+OK = {"choices": [{"message": {"content": "ok"}}]}
 
 
 def make(payload, *, seen=None, **settings):
@@ -168,6 +169,49 @@ def test_extra_body_is_sent_and_cannot_override_client_keys():
     assert body["top_k"] == 5
     assert body["model"] == "real-model"
     assert body["response_format"]["type"] == "json_schema"
+
+
+def test_pathological_replies_are_handled_in_linear_time():
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(LLMReplyError):
+        extract_json_object('{"a":' * 20_000)
+    with pytest.raises(LLMReplyError):
+        extract_json_object("```json\n" + '{"a":' * 20_000 + "\n```")
+    reply = completion({"content": "<think>" * 20_000})
+    with pytest.raises(LLMError):
+        make(reply).complete("hi")
+    assert time.monotonic() - start < 2
+
+
+def test_unclosed_think_block_drops_the_rest_and_later_blocks_are_stripped():
+    reply = completion({"content": "a<think>x</think>b<think>y</think>c<think>cut"})
+    assert make(reply).complete("hi") == "abc"
+
+
+def test_stream_cannot_be_enabled_through_extra_body():
+    seen = []
+    settings = ModelSettings(base_url="http://localhost:9000/v1")
+    settings.extra_body["stream"] = True  # bypasses the config validator
+    client = OpenAICompatibleClient(
+        settings,
+        env={},
+        transport=httpx.MockTransport(
+            lambda r: seen.append(json.loads(r.content)) or httpx.Response(200, json=OK)
+        ),
+    )
+    client.complete("hi")
+    assert "stream" not in seen[0]
+
+
+def test_extra_body_is_deep_copied_from_settings():
+    settings = ModelSettings(base_url="http://localhost:9000/v1", extra_body={"nested": {"a": 1}})
+    client = OpenAICompatibleClient(
+        settings, env={}, transport=httpx.MockTransport(lambda r: httpx.Response(200))
+    )
+    settings.extra_body["nested"]["a"] = 2
+    assert client._extra_body["nested"]["a"] == 1
 
 
 def test_extract_json_object_unit():

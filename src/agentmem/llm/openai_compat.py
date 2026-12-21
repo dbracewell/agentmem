@@ -5,6 +5,7 @@ fixed text, status codes and exception class names: request headers, server repl
 underlying exception messages can all carry the API key.
 """
 
+import copy
 import json
 import logging
 import os
@@ -50,7 +51,9 @@ class OpenAICompatibleClient:
         self._timeout = float(settings.timeout_seconds)
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
-        self._extra_body = dict(settings.extra_body)
+        self._extra_body = copy.deepcopy(settings.extra_body)
+        # The client reads one JSON reply, never a stream, whatever the config says.
+        self._extra_body.pop("stream", None)
         loopback = is_loopback_host(url.host)
         if key and url.scheme != "https" and not loopback:
             raise LLMError(
@@ -183,7 +186,6 @@ class _Reply(NamedTuple):
     finish_reason: str | None
 
 
-_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _KNOWN_FINISH = frozenset({"stop", "length", "content_filter", "tool_calls", "function_call"})
 
 
@@ -195,12 +197,20 @@ def _limit_message(max_tokens: int) -> str:
 
 
 def _strip_think(text: str) -> str:
-    text = _THINK.sub("", text)
-    # A reply cut off inside a think block has an unclosed tag: all of the rest is thinking.
-    start = text.find("<think>")
-    if start != -1:
-        text = text[:start]
-    return text.strip()
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<think>", pos)
+        if start == -1:
+            parts.append(text[pos:])
+            break
+        parts.append(text[pos:start])
+        end = text.find("</think>", start + len("<think>"))
+        if end == -1:
+            # Cut off inside a think block: all of the rest is thinking.
+            break
+        pos = end + len("</think>")
+    return "".join(parts).strip()
 
 
 def _read_reply(data: bytes, max_tokens: int | None = None) -> _Reply:
