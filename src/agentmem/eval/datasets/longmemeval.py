@@ -15,9 +15,10 @@ from agentmem.eval.datasets._common import (
     check_limit,
     describe,
     download_file,
+    iter_json_array,
     parse_time,
-    read_records,
 )
+from agentmem.eval.datasets.errors import clean
 from agentmem.eval.types import BenchInput, BenchItem
 from agentmem.models import QueryType
 
@@ -78,7 +79,9 @@ def load(path: str | Path = DEFAULT_PATH, limit: int | None = None) -> Iterator[
     """
     check_limit(limit)
     path = Path(path)
-    records = read_records(path, _HOW_TO_DOWNLOAD)
+    if not path.is_file():  # report a missing file at the call, not at the first next()
+        raise DatasetError(f"no dataset file at {path}. {_HOW_TO_DOWNLOAD}")
+    records = iter_json_array(path, _HOW_TO_DOWNLOAD)
     return (_item(path, index, record) for index, record in enumerate(islice(records, limit)))
 
 
@@ -86,6 +89,11 @@ def _item(path: Path, index: int, record: dict) -> BenchItem:
     try:
         item_id = record["question_id"]
         kind = record["question_type"]
+        if kind not in _QUERY_TYPES:
+            raise DatasetError(
+                f"{path}: record {index} has unknown question_type {clean(kind, 80)!r}; "
+                f"known types: {', '.join(_QUERY_TYPES)}"
+            )
         sessions = zip(
             record["haystack_session_ids"],
             record["haystack_dates"],
@@ -110,6 +118,8 @@ def _item(path: Path, index: int, record: dict) -> BenchItem:
             # "_abs" questions have no answer in the history, so no update to get right.
             tests_update=kind == "knowledge-update" and not item_id.endswith("_abs"),
         )
+    except DatasetError:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise DatasetError(f"{path}: record {index} is malformed: {describe(error)}") from error
 
