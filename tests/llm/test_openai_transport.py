@@ -168,6 +168,7 @@ def test_slow_trickle_exceeding_total_timeout_raises(monkeypatch, caplog):
     now = [100.0]
     monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
     produced = []
+    calls = []
 
     def body():
         for _ in range(100):
@@ -175,11 +176,38 @@ def test_slow_trickle_exceeding_total_timeout_raises(monkeypatch, caplog):
             now[0] += 3  # each chunk arrives within the per-read timeout
             yield b" "
 
-    llm = make(lambda r: httpx.Response(200, content=body()), timeout_seconds=10, api_key=KEY)
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=body())
+
+    llm = make(handler, timeout_seconds=10, api_key=KEY)
     with pytest.raises(LLMError, match="timed out") as caught:
         llm.complete("hi")
+    assert len(calls) == 1
     assert len(produced) < 10
     assert KEY not in text_of(caught.value)
+    assert KEY not in caplog.text
+
+
+def test_total_timeout_exceeded_as_stream_finishes_raises(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    payload = json.dumps(OK).encode()
+
+    def body():
+        yield payload
+        now[0] += 11  # crosses the deadline right before EOF
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, content=body())
+
+    llm = make(handler, timeout_seconds=10)
+    with pytest.raises(LLMError, match="timed out"):
+        llm.complete("hi")
+    assert len(calls) == 1
 
 
 def test_fast_stream_within_total_timeout_succeeds(monkeypatch):
@@ -210,6 +238,34 @@ def test_content_encoding_other_than_identity_is_refused_without_decoding(encodi
     with pytest.raises(LLMError, match="content encoding"):
         llm.complete("hi")
     assert produced == []
+
+
+def test_multiple_content_encoding_headers_with_gzip_are_refused():
+    produced = []
+
+    def body():
+        produced.append(1)
+        yield zlib.compress(b"x")
+
+    headers = [("content-encoding", "identity"), ("content-encoding", "gzip")]
+    llm = make(lambda r: httpx.Response(200, headers=headers, content=body()))
+    with pytest.raises(LLMError, match="content encoding"):
+        llm.complete("hi")
+    assert produced == []
+
+
+def test_streaming_response_uses_iter_raw_not_iter_bytes(monkeypatch):
+    def fail_iter_bytes(self, chunk_size=None):
+        raise AssertionError("iter_bytes must not be used for unconsumed streams")
+
+    monkeypatch.setattr(httpx.Response, "iter_bytes", fail_iter_bytes)
+    payload = json.dumps(OK).encode()
+
+    def body():
+        yield payload
+
+    llm = make(lambda r: httpx.Response(200, content=body()))
+    assert llm.complete("hi") == "hello"
 
 
 def test_identity_content_encoding_is_accepted():
