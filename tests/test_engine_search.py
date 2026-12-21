@@ -122,10 +122,21 @@ def test_search_as_of(engine, llm):
     assert [c.object for c in late.claims] == ["Paris"]
 
 
-def test_search_clamps_k_to_the_server_maximum(engine, llm):
+def test_search_clamps_k_to_the_server_maximum(engine, llm, monkeypatch):
     llm.queue({"claims": [claim("Paris", TEXT)]})
     engine.add_observation(TEXT)
-    assert engine.search("Alice", k=10**9) == engine.search("Alice", k=100)
+    seen: list[int] = []
+    real_retrieve = engine._retriever.retrieve
+
+    def spy(query, k=10, as_of=None, known_at=None):
+        seen.append(k)
+        return real_retrieve(query, k=k, as_of=as_of, known_at=known_at)
+
+    monkeypatch.setattr(engine._retriever, "retrieve", spy)
+    assert engine.search("Alice", k=10**9, mode="hybrid") == engine.search(
+        "Alice", k=100, mode="hybrid"
+    )
+    assert seen == [100, 100]
 
 
 def test_search_forwards_clamped_k_to_every_route(engine, monkeypatch):

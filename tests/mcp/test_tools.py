@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import typing
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -386,33 +387,78 @@ def test_parse_iso_rejects_overflowing_datetime_objects(extreme: datetime) -> No
         mcp_server._parse_iso(extreme)
 
 
-@pytest.mark.parametrize(
-    "model", [mcp_server.SearchInput, mcp_server.ObservationInput, mcp_server.TimelineInput]
-)
-def test_every_str_field_on_input_models_has_a_length_cap(model) -> None:
-    for name, info in model.model_fields.items():
-        if "str" not in str(info.annotation):
-            continue
-        caps = [m.max_length for m in info.metadata if hasattr(m, "max_length")]
-        assert caps and caps[0], f"{model.__name__}.{name} has no max_length"
+def _leaf_types(annotation: object) -> set[object]:
+    args = typing.get_args(annotation)
+    if typing.get_origin(annotation) is None or not args:
+        return {annotation}
+    leaves: set[object] = set()
+    for arg in args:
+        leaves |= _leaf_types(arg)
+    return leaves
+
+
+def _all_input_models() -> list[type[mcp_server._Input]]:
+    found: list[type[mcp_server._Input]] = []
+    pending = list(mcp_server._Input.__subclasses__())
+    while pending:
+        model = pending.pop()
+        if model not in found:
+            found.append(model)
+            pending.extend(model.__subclasses__())
+    return found
 
 
 def test_every_input_model_subclass_caps_str_fields() -> None:
-    pending = list(mcp_server._Input.__subclasses__())
-    seen = set()
-    while pending:
-        model = pending.pop()
-        if model in seen:
-            continue
-        seen.add(model)
-        pending.extend(model.__subclasses__())
+    models = _all_input_models()
+    assert {mcp_server.SearchInput, mcp_server.ObservationInput, mcp_server.TimelineInput} <= set(
+        models
+    )
+    for model in models:
         for name, info in model.model_fields.items():
-            if "str" not in str(info.annotation):
+            leaves = _leaf_types(info.annotation)
+            # Date fields accept raw strings over MCP, so they need a raw cap too.
+            if str not in leaves and datetime not in leaves:
                 continue
-            caps = [
-                m.max_length
-                for m in info.metadata
-                if hasattr(m, "max_length") and isinstance(m.max_length, int) and m.max_length > 0
-            ]
-            assert caps, f"{model.__name__}.{name} has no positive max_length"
-    assert {mcp_server.SearchInput, mcp_server.ObservationInput, mcp_server.TimelineInput} <= seen
+            assert model._caps.get(name, 0) > 0, f"{model.__name__}.{name} has no raw _caps entry"
+            if str in leaves:
+                caps = [m.max_length for m in info.metadata if hasattr(m, "max_length")]
+                assert caps and caps[0], f"{model.__name__}.{name} has no max_length"
+
+
+def test_oversized_string_is_rejected_before_encode_or_nul_scan() -> None:
+    class Boom(str):
+        __slots__ = ()
+
+        def encode(self, *args: Any, **kwargs: Any) -> bytes:
+            raise AssertionError("encode called before the length check")
+
+        def __contains__(self, item: object) -> bool:
+            raise AssertionError("NUL scan before the length check")
+
+    with pytest.raises(ValueError, match="longer than"):
+        mcp_server.SearchInput(query=Boom("q" * (mcp_server.MAX_QUERY_CHARS + 1)))
+    with pytest.raises(ValueError, match="longer than"):
+        mcp_server.SearchInput(query="\x00" * (mcp_server.MAX_QUERY_CHARS + 1))
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "limit", "extra"),
+    [
+        (mcp_server.SearchInput, "as_of", 64, {"query": "q"}),
+        (mcp_server.ObservationInput, "observed_at", 64, {"text": "t"}),
+        (mcp_server.ObservationInput, "text", mcp_server.MAX_TEXT_CEILING_CHARS, {}),
+    ],
+)
+def test_date_and_text_caps_reject_oversized_input(
+    model: type[mcp_server._Input], field: str, limit: int, extra: dict[str, str]
+) -> None:
+    with pytest.raises(ValueError, match="longer than"):
+        model(**{**extra, field: "2" * (limit + 1)})
+
+
+def test_mcp_server_shares_limits_with_the_engine() -> None:
+    from agentmem import engine
+
+    assert mcp_server.MAX_SOURCE_CHARS is engine.MAX_SOURCE_CHARS
+    assert mcp_server.MAX_SEARCH_K is engine.MAX_SEARCH_K
+    assert not hasattr(mcp_server, "MAX_K")
