@@ -1,3 +1,4 @@
+import threading
 from datetime import timedelta
 
 import pytest
@@ -147,3 +148,48 @@ def test_job_without_model_is_skipped(store, graph):
     run = run_jobs(ctx, [COMMUNITIES]).runs[0]
     assert run.error is None and run.stats["skipped"] == 1
     assert store.list_communities() == []
+
+
+def _stale_copy(store, community_id):
+    old = store.list_communities()[0]
+    store.upsert_community(old.model_copy(update={"community_id": community_id}))
+    return old
+
+
+def test_row_for_a_vanished_community_is_deleted(store, graph):
+    refresh(store, ScriptedLLM("one", "two"))
+    _stale_copy(store, "com_vanished")
+    stats = refresh(store, ScriptedLLM())
+    assert stats.deleted == 1 and stats.unchanged == 2
+    assert "com_vanished" not in {c.community_id for c in store.list_communities()}
+    assert len(store.list_communities()) == 2
+
+
+def test_changed_smallest_member_leaves_exactly_one_row(store, graph):
+    refresh(store, ScriptedLLM("one", "two"))
+    old = _stale_copy(store, "com_oldkey")  # same members under the previous key
+    refresh(store, ScriptedLLM())
+    rows = [c for c in store.list_communities() if c.member_ids == old.member_ids]
+    assert [c.community_id for c in rows] == [old.community_id]
+
+
+def test_stopped_refresh_deletes_nothing(store, graph):
+    refresh(store, ScriptedLLM("one", "two"))
+    _stale_copy(store, "com_vanished")
+    stop = threading.Event()
+    stop.set()
+    communities.refresh(store, ScriptedLLM(), EMBEDDER, stop=stop)
+    assert len(store.list_communities()) == 3
+
+
+def test_updated_at_uses_the_injected_clock(store, graph, fixed_clock):
+    ctx = JobContext(
+        store,
+        Settings.model_validate({}),
+        PredicateRegistry.load(),
+        clock=fixed_clock,
+        llm=ScriptedLLM("x", "y"),
+        embedder=EMBEDDER,
+    )
+    run_jobs(ctx, [COMMUNITIES])
+    assert {c.updated_at for c in store.list_communities()} == {fixed_clock.now()}

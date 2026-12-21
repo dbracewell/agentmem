@@ -46,6 +46,17 @@ def test_communities_round_trip_and_upsert(store, fixed_clock):
     assert store.graph_stats().communities == 2
 
 
+def test_delete_community(store, fixed_clock):
+    keep = community(fixed_clock, community_id="com_keep")
+    drop = community(fixed_clock, community_id="com_drop")
+    store.upsert_community(keep)
+    store.upsert_community(drop)
+    assert store.delete_community("com_drop") is True
+    assert store.delete_community("com_drop") is False
+    assert store.list_communities() == [keep]
+    assert store.search_communities([1.0, 0.0, 0.0], 5)[0].community.community_id == "com_keep"
+
+
 def test_community_embedding_length_checked(store, fixed_clock):
     with pytest.raises(StoreError):
         store.upsert_community(community(fixed_clock, embedding=[1.0]))
