@@ -189,6 +189,34 @@ def test_run_manifest_requires_aware_time():
         RunManifest(started_at=datetime(2025, 1, 1), **fields)
 
 
+DOCUMENTED_EXTRA_BODY = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_documented_reasoning_setup_loads_and_is_inherited(tmp_path):
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY" in text
+    assert "enable_thinking = false" in text
+    uncommented = text.replace("# extra_body = {", "extra_body = {").replace(
+        "\ntimeout_seconds = 60\n", "\ntimeout_seconds = 180\n"
+    )
+    path = tmp_path / "agentmem.toml"
+    path.write_text(uncommented, encoding="utf-8")
+    settings = load_settings(path, env={})
+    for table in (settings.models.extraction, settings.models.judge, settings.models.synthesis):
+        assert table.extra_body == DOCUMENTED_EXTRA_BODY
+        assert table.timeout_seconds == 180
+
+
+def test_documented_env_form_gives_the_documented_extra_body():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": (
+            '{"chat_template_kwargs": {"enable_thinking": false}}'
+        )
+    }
+    settings = load_settings(env=env)
+    assert settings.models.extraction.extra_body == DOCUMENTED_EXTRA_BODY
+
+
 def test_example_file_is_valid_and_shows_the_defaults():
     with EXAMPLE.open("rb") as handle:
         data = tomllib.load(handle)

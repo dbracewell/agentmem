@@ -33,6 +33,17 @@ timeout_seconds = 60
 max_tokens = 1024
 temperature = 0.0
 # api_key_env = "MY_MODEL_API_KEY"   # environment variable holding the key, if one is needed
+#
+# Reasoning model on a single local server: this one table is enough. gardener, synthesis and judge
+# inherit every key they do not set (frontier inherits too, but must name its own `model`).
+# Turn thinking off for Qwen3 on llama-server (extra_body is sent with every request):
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
+# timeout_seconds must cover max_tokens at the server's tokens per second (e.g. 4096 tokens at
+# 30 tokens/s takes about 137 s):
+# timeout_seconds = 180
+# max_tokens = 4096
+# The same from the environment (a JSON object):
+# AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY='{"chat_template_kwargs": {"enable_thinking": false}}'
 
 [models.gardener]
 base_url = "http://localhost:8080/v1"
