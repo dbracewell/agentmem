@@ -13,6 +13,7 @@ import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from agentmem.engine import MAX_SEARCH_K, MAX_SOURCE_CHARS
 from agentmem.logging import configure_logging
 from agentmem.models import (
     ClaimView,
@@ -27,8 +28,7 @@ logger = logging.getLogger(__name__)
 
 MAX_QUERY_CHARS = 2_000
 MAX_SUBJECT_CHARS = 500
-MAX_SOURCE_CHARS = 200
-MAX_K = 100
+MAX_DATE_CHARS = 64
 MAX_TEXT_CEILING_CHARS = 10_000_000
 DEFAULT_MAX_OBSERVATION_CHARS = 20_000
 
@@ -88,15 +88,16 @@ class _Input(BaseModel):
         cleaned: dict[Any, Any] = {}
         for name, value in data.items():
             if isinstance(value, str):
+                # Length first: oversized input must fail before any scan or encode.
+                cap = cls._caps.get(name)
+                if cap is not None and len(value) > cap:
+                    raise ValueError(f"{name}: longer than {cap} characters")
                 if "\x00" in value:
                     raise ValueError(f"{name}: must not contain NUL bytes")
                 try:
                     value.encode("utf-8")
                 except UnicodeEncodeError:
                     raise ValueError(f"{name}: must be valid UTF-8 text") from None
-                cap = cls._caps.get(name)
-                if cap is not None and len(value) > cap:
-                    raise ValueError(f"{name}: longer than {cap} characters")
                 if name in cls._single_line and not value.isprintable():
                     raise ValueError(f"{name}: must be single-line printable text")
                 value = value.strip()
@@ -105,17 +106,21 @@ class _Input(BaseModel):
 
 
 class SearchInput(_Input):
-    _caps: ClassVar[dict[str, int]] = {"query": MAX_QUERY_CHARS}
+    _caps: ClassVar[dict[str, int]] = {"query": MAX_QUERY_CHARS, "as_of": MAX_DATE_CHARS}
 
     query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
-    k: int = Field(default=10, ge=1, le=MAX_K)
+    k: int = Field(default=10, ge=1, le=MAX_SEARCH_K)
     as_of: datetime | None = None
 
     _iso = field_validator("as_of", mode="before")(_parse_iso)
 
 
 class ObservationInput(_Input):
-    _caps: ClassVar[dict[str, int]] = {"source": MAX_SOURCE_CHARS}
+    _caps: ClassVar[dict[str, int]] = {
+        "source": MAX_SOURCE_CHARS,
+        "text": MAX_TEXT_CEILING_CHARS,
+        "observed_at": MAX_DATE_CHARS,
+    }
     _single_line: ClassVar[frozenset[str]] = frozenset({"source"})
 
     # build_server enforces the configured (smaller) cap on the raw text first.
