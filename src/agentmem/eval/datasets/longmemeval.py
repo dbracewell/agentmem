@@ -48,8 +48,12 @@ _HOW_TO_DOWNLOAD = (
     "(variant 's'; also 'oracle' or 'm')."
 )
 
-SHA256: dict[str, str] = {}
-"""Pinned SHA-256 per variant; empty until real downloads have been verified."""
+SHA256: dict[str, str] = {
+    "oracle": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+    "s": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "m": "9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f",
+}
+"""Pinned SHA-256 per variant, computed from the verified local files."""
 
 
 def download(
