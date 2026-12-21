@@ -157,6 +157,10 @@ class ModelSettings(Section):
     extra_body: dict[str, Any] = Field(default_factory=dict)
     """Extra JSON fields sent with every request (for example to turn thinking off)."""
 
+    structured_output: Literal["off", "json_schema"] = "off"
+    """``off`` sends requests as before. ``json_schema`` retries once with ``json_object`` when
+    the server rejects the schema with HTTP 400 or 422."""
+
     @field_validator("extra_body")
     @classmethod
     def _check_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:

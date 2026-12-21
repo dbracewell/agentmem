@@ -199,3 +199,11 @@ def test_model_endpoints_hold_no_secrets_or_full_urls(tmp_path):
 
 def test_model_endpoints_omit_unset_frontier(tmp_path):
     assert "frontier" not in model_endpoints(load(tmp_path, BASE))
+
+
+def test_structured_output_setting(tmp_path):
+    assert load(tmp_path, BASE).models.extraction.structured_output == "off"
+    text = BASE + 'structured_output = "json_schema"\n'
+    assert load(tmp_path, text).models.extraction.structured_output == "json_schema"
+    with pytest.raises(ConfigError):
+        load(tmp_path, BASE + 'structured_output = "xml"\n')
