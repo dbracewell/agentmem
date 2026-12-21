@@ -16,6 +16,9 @@ MAX_QUOTE_CHARS = 2000
 MAX_CLAIMS_PER_CHUNK = 50
 """Claims beyond this many in one reply are dropped (and the truncation logged)."""
 
+_TAG_RANGE = range(0xE0000, 0xE1000)
+"""Unicode tag characters: invisible, and category Cn (not Cf) before Unicode 15.1 (py < 3.13)."""
+
 _LINE_BREAKS = str.maketrans({"\n": " ", "\r": " ", "\t": " ", "\x0b": " ", "\x0c": " "})
 
 
@@ -31,7 +34,10 @@ def clean_text(value: str, *, keep_line_breaks: bool = False) -> str:
         char
         for char in value
         if (keep_line_breaks and char in "\n\r\t")
-        or unicodedata.category(char) not in ("Cc", "Cf", "Zl", "Zp")
+        or (
+            unicodedata.category(char) not in ("Cc", "Cf", "Zl", "Zp")
+            and not _TAG_RANGE.start <= ord(char) < _TAG_RANGE.stop
+        )
     )
     return kept.strip()
 
@@ -73,7 +79,9 @@ class ExtractedClaim(_Strict):
     """One ``(subject, predicate, object, temporal_anchor)`` claim.
 
     The model gives ``quote`` or both offsets. A claim returned by ``ClaimExtractor`` has all
-    three, with ``quote == chunk.text[start_offset:end_offset]``.
+    three. The offsets index the original ``chunk.text``; ``quote`` is the cleaned excerpt of
+    that span (control and format characters removed), so it may differ from
+    ``chunk.text[start_offset:end_offset]``.
     """
 
     subject: Name
