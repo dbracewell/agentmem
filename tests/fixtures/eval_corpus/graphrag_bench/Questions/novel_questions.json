@@ -6,7 +6,7 @@
     "answer": "A grey goose",
     "question_type": "Complex Reasoning",
     "evidence": ["The baker of Elm Street kept a grey goose."],
-    "evidence_relations": "baker keeps goose; goose is grey"
+    "evidence_triple": [["baker", "keeps", "goose"], ["goose", "is", "grey"]]
   },
   {
     "id": "Novel-q2",
@@ -15,6 +15,6 @@
     "answer": "Maru tied the boat up and climbed the lighthouse stairs.",
     "question_type": "Creative Generation",
     "evidence": ["Maru rowed to the lighthouse at dawn."],
-    "evidence_relations": "Maru rows to the lighthouse"
+    "evidence_triple": [["Maru", "rows to", "lighthouse"]]
   }
 ]

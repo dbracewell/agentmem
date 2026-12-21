@@ -181,7 +181,6 @@ def test_graphrag_bench_limit():
         ({"answer": None}, "answer"),
         ({"source": "Nowhere"}, "unknown source"),
         ({"question_type": "Riddle"}, "unknown question_type"),
-        ({"id": "Medical-1"}, "duplicate id"),
     ],
 )
 def test_graphrag_bench_reports_file_and_id(tmp_path, change, reason):
@@ -248,9 +247,11 @@ def test_graphrag_bench_reports_more_malformed_entries(tmp_path):
     novel_q = directory / "Questions" / "novel_questions.json"
     entries = json.loads(novel_q.read_text(encoding="utf-8"))
     entries[0]["id"] = "Medical-1"
+    entries[1]["id"] = "Medical-1"
     novel_q.write_text(json.dumps(entries), encoding="utf-8")
-    with pytest.raises(DatasetError, match=r"novel_questions.json \(entry Medical-1\): duplicate"):
-        list(graphrag_bench.load(directory))
+    # The real novel file reuses an id for two questions: both are kept, later ones renamed.
+    ids = [item.item_id for item in graphrag_bench.load(directory)]
+    assert ids == ["Medical-1", "Medical-2", "Medical-1#novel-0", "Medical-1#novel-1"]
 
 
 def test_graphrag_bench_maps_creative_generation_to_global(tmp_path):

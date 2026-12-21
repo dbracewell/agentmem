@@ -15,6 +15,6 @@
     "answer": "An invented illness with a mild cough, treated with rest.",
     "question_type": "Contextual Summarize",
     "evidence": ["Blue fever is an invented illness", "treated with rest"],
-    "evidence_relations": "blue fever is an illness; rest treats blue fever"
+    "evidence_relations": [["blue fever", "is", "an illness"], ["rest", "treats", "blue fever"]]
   }
 ]
