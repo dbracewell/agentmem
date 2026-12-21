@@ -6,7 +6,7 @@ import pytest
 
 from agentmem.config import Settings, load_settings
 from agentmem.embed.base import EmbedderError
-from agentmem.engine import MemoryEngine
+from agentmem.engine import MemoryEngine, _LazyEmbedder
 from agentmem.models import Claim, ClaimStatus, Entity, GraphStats
 from agentmem.names import normalize_name
 from agentmem.store.base import StoreError
@@ -284,6 +284,21 @@ def test_loaded_custom_config_file_ingested_directly_is_skipped(
         assert report.files_ingested == 0
         assert report.files_skipped == 1
         assert engine.stats().documents == 0
+
+
+def test_skipped_config_file_does_not_load_the_embedder(tmp_path, fixed_clock, monkeypatch):
+    config = tmp_path / "custom.toml"
+    config.write_text('db_path = ":memory:"\n')
+    settings = load_settings(config)
+
+    def fail_load(self):
+        raise AssertionError("embedder must not be loaded")
+
+    monkeypatch.setattr(_LazyEmbedder, "load", fail_load)
+    with MemoryEngine.open(settings, clock=fixed_clock) as engine:
+        report = engine.ingest_path(config)
+        assert report.files_skipped == 1
+        assert report.files_ingested == 0
 
 
 def test_walk_skips_nested_cache_dir_and_keeps_prefix_sibling(
