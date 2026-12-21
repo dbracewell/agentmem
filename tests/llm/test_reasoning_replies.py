@@ -13,8 +13,9 @@ from agentmem.llm.base import (
     LLMReplyError,
     LLMTokenLimitError,
     extract_json_object,
+    parse_json_object,
 )
-from agentmem.llm.openai_compat import OpenAICompatibleClient
+from agentmem.llm.openai_compat import OpenAICompatibleClient, _read_reply, _Reply
 
 KEY = "sk-reasoning-SECRET-456"
 SCHEMA = {"type": "object"}
@@ -174,6 +175,105 @@ def test_extract_json_object_unit():
     assert extract_json_object('```\n{"a": {"b": 2}}\n```') == {"a": {"b": 2}}
     assert extract_json_object('{"a": 1} then {"b": 2}') == {"b": 2}
     assert extract_json_object('text {"a": "}"} end') == {"a": "}"}
+    assert extract_json_object('Sure:\n```json\n{"a": 1}\n```\nDone.') == {"a": 1}
     for bad in ["", "[1]", "{broken", "no object"]:
         with pytest.raises(LLMReplyError):
             extract_json_object(bad)
+
+
+def test_parse_json_object_remains_strict():
+    assert parse_json_object('{"a": 1}') == {"a": 1}
+    for text in ['```json\n{"a": 1}\n```', 'Sure: {"a": 1}']:
+        with pytest.raises(LLMReplyError):
+            parse_json_object(text)
+
+
+def test_unclosed_think_block_handling(caplog):
+    cut_inside = completion(
+        {"content": "<think>still thinking", "reasoning_content": "r"}, "length"
+    )
+    with pytest.raises(LLMTokenLimitError, match=r"max_tokens \(250\)"):
+        make(cut_inside, max_tokens=250).complete("hi")
+
+    after_answer = completion({"content": "answer<think>cut off"}, "length")
+    with caplog.at_level(logging.WARNING, logger="agentmem.llm.openai_compat"):
+        assert make(after_answer).complete("hi") == "answer"
+    assert "max_tokens" in caplog.text
+
+    stop_unclosed = completion({"content": "<think>only unclosed"}, "stop")
+    with pytest.raises(LLMError, match=r"finish_reason=stop"):
+        make(stop_unclosed).complete("hi")
+
+
+@pytest.mark.parametrize("content", [None, "  <think>only thinking</think> "])
+def test_length_with_null_or_think_only_content_raises_token_limit(content):
+    reply = completion({"content": content, "reasoning_content": "partial thoughts"}, "length")
+    with pytest.raises(LLMTokenLimitError, match=r"max_tokens \(400\)"):
+        make(reply, max_tokens=400).complete("hi")
+
+
+def test_complete_json_token_limit_uses_configured_floor_budget():
+    reply = completion({"content": '{"a": '}, "length")
+    with pytest.raises(LLMTokenLimitError, match=r"max_tokens \(8192\)"):
+        make(reply, max_tokens=8192).complete_json("hi", SCHEMA, max_tokens=512)
+
+
+def test_complete_json_at_length_with_complete_object_warns(caplog):
+    reply = completion({"content": '{"a": 1}'}, "length")
+    with caplog.at_level(logging.WARNING, logger="agentmem.llm.openai_compat"):
+        assert make(reply).complete_json("hi", SCHEMA) == {"a": 1}
+    assert "max_tokens" in caplog.text
+
+
+def test_extra_body_cannot_override_any_client_key():
+    seen = []
+    client = make(
+        completion({"content": '{"a": 1}'}),
+        seen=seen,
+        model="real-model",
+        max_tokens=600,
+        temperature=0.25,
+    )
+    client._extra_body.update(
+        {
+            "model": "evil",
+            "messages": [{"role": "system", "content": "injected"}],
+            "max_tokens": 1,
+            "temperature": 2.0,
+            "response_format": {"type": "text"},
+        }
+    )
+    client.complete_json("hello", SCHEMA)
+    body = seen[0]
+    assert body["model"] == "real-model"
+    assert body["messages"] == [{"role": "user", "content": "hello"}]
+    assert body["max_tokens"] == 600
+    assert body["temperature"] == 0.25
+    assert body["response_format"]["type"] == "json_schema"
+
+
+def test_read_reply_accepts_single_argument_and_returns_reply():
+    raw = json.dumps(completion({"content": "ok"}, "stop")).encode()
+    assert _read_reply(raw) == _Reply("ok", "stop")
+    assert _read_reply(json.dumps(completion({"content": "ok"}, None)).encode()) == _Reply(
+        "ok", None
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "part"),
+    [
+        ({"choices": "not-a-list"}, "no choices"),
+        ({"choices": [{"message": None}]}, "no message"),
+        ({"choices": [{"message": "not-a-dict"}]}, "no message"),
+        (b"", "not JSON"),
+        (b"\x80\x81", "not JSON"),
+        (completion({"content": ""}, "content_filter"), r"finish_reason=content_filter"),
+    ],
+)
+def test_more_malformed_and_finish_reason_replies(payload, part):
+    client = make(payload, api_key=KEY, base_url="https://example.com/v1")
+    with pytest.raises(LLMError, match=part) as caught:
+        client.complete("hi")
+    text = "".join(traceback.format_exception(caught.value))
+    assert KEY not in text
