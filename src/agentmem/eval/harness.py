@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from agentmem.config import Settings, manifest_dict
 from agentmem.embed.factory import create_embedder
 from agentmem.eval import metrics
+from agentmem.eval.baselines.agentmem_adapter import AgentMemSystem
 from agentmem.eval.baselines.base import MemorySystem
 from agentmem.eval.baselines.vector_rag import VectorRAG
 from agentmem.eval.datasets import _common, drift, graphrag_bench, locomo, longmemeval
@@ -27,6 +28,7 @@ from agentmem.eval.datasets.errors import clean
 from agentmem.eval.judge import create_judge
 from agentmem.eval.types import BenchItem, Verdict
 from agentmem.llm.openai_compat import OpenAICompatibleClient
+from agentmem.llm.routing import ModelRouter
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,10 @@ def create_system(settings: Settings) -> MemorySystem:
             create_embedder(settings),
             OpenAICompatibleClient(settings.models.synthesis),
             ingest_settings=settings.ingest,
+        )
+    if settings.eval.system == "agentmem":
+        return AgentMemSystem(
+            settings, create_embedder(settings), ModelRouter.from_settings(settings)
         )
     raise EvalError(f"the {settings.eval.system!r} system is not available yet")
 
