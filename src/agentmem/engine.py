@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -106,7 +106,7 @@ class MemoryEngine:
         self._clock = clock
         self._embedder = embedder
         self._router = router
-        self._clock = clock
+        self._activity_callback: Callable[[], None] | None = None
         self._predicates = PredicateRegistry.load()
         self._observer: ClaimExtractionStep | None = None
         self._retriever = HybridRetriever(store, embedder)
@@ -210,6 +210,17 @@ class MemoryEngine:
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
+            self._notify_activity()
+
+    def _notify_activity(self) -> None:
+        """Tell the attached Gardener (if any) that something happened; never raises."""
+        callback = self._activity_callback
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            logger.exception("gardener activity callback failed")
 
     def _in_cache(self, target: str) -> bool:
         """Whether ``target`` is the model cache directory or inside it."""
@@ -286,6 +297,17 @@ class MemoryEngine:
         an empty or too long text, a naive ``observed_at`` or an empty ``source``; nothing is
         written then.
         """
+        result = self._add_observation(text, source, observed_at, metadata)
+        self._notify_activity()
+        return result
+
+    def _add_observation(
+        self,
+        text: str,
+        source: str,
+        observed_at: datetime | None,
+        metadata: dict[str, Any] | None,
+    ) -> ObservationResult:
         if not text.strip():
             raise ValueError("text must not be empty")
         limit = self.settings.max_observation_chars
@@ -351,6 +373,18 @@ class MemoryEngine:
 
         Raise ``ValueError`` for ``k < 1``, a naive time or an unknown ``mode``.
         """
+        result = self._search(query, k, as_of, known_at, mode)
+        self._notify_activity()
+        return result
+
+    def _search(
+        self,
+        query: str,
+        k: int,
+        as_of: datetime | None,
+        known_at: datetime | None,
+        mode: str | None,
+    ) -> SearchResult:
         if mode not in (None, "hybrid"):
             raise ValueError(f"unknown search mode {mode!r}")
         if k < 1:
@@ -539,7 +573,9 @@ class MemoryEngine:
 
     def gardener(self) -> Gardener:
         """A Gardener thread for this engine's store; the caller starts and stops it."""
-        return Gardener(self._job_context(), clock=self._clock)
+        gardener = Gardener(self._job_context(), clock=self._clock)
+        self._activity_callback = gardener.notify_activity
+        return gardener
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""
