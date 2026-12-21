@@ -189,6 +189,41 @@ overwrite_only = false
 tiering_mode = "all-small"   # all-small | tiered | frontier-only
 ```
 
+## Reasoning models and a single local server
+
+If one llama-server (or Ollama) serves every task, one table is enough. `[models.gardener]`,
+`[models.synthesis]` and `[models.judge]` inherit each key they do not set from `[models.extraction]`
+(ADR-0010); a key set in their own table wins. `[models.frontier]` inherits too but must name its own
+`model`. A table with a different `base_url` does not inherit the API key.
+
+```toml
+[models.extraction]
+base_url = "http://localhost:8080/v1"
+model = "qwen3-8b"
+timeout_seconds = 180
+max_tokens = 4096
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+```
+
+- **Turn thinking off.** `extra_body` is merged into every request body. For Qwen3 on llama-server,
+  `chat_template_kwargs = { enable_thinking = false }` stops the model spending its token budget on
+  reasoning. It cannot set `model`, `messages`, `max_tokens`, `temperature`, `response_format` or
+  `stream`, and it must be at most 8 KiB. If a model still thinks, AgentMem reads `reasoning_content`
+  and `<think>` blocks, and raises a token-limit error that names `max_tokens` when the budget runs out.
+- **Timeout.** `timeout_seconds` (default 60) applies to each request and must cover `max_tokens` at
+  the server's speed. At 30 tokens per second, 4096 tokens take about 137 s, so use 180 or more. A
+  call site's `max_tokens` is a floor: the configured `max_tokens` is never lowered.
+- **Environment form.** `AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY` takes a JSON object:
+
+  ```bash
+  export AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY='{"chat_template_kwargs": {"enable_thinking": false}}'
+  ```
+
+  It gives the same `extra_body` as the TOML above.
+
+`agentmem eval` prints the host, model, timeout and `extra_body` keys for each task to stderr before a
+run, so you can check that every task reaches the server you expect.
+
 Security note: an `./agentmem.toml` found in the working directory without `--config` may have come
 with a cloned repository, so it may not set `api_key_env` or a non-loopback `base_url` for a model with
 an API key. If you trust the file, pass it with `--config`.

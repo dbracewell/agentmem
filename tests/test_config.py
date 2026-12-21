@@ -1,3 +1,4 @@
+import re
 import tomllib
 import traceback
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from agentmem.config import (
 from agentmem.models import SourceKind
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "agentmem.example.toml"
+USAGE_DOC = Path(__file__).resolve().parents[1] / "docs" / "usage.md"
 
 
 @pytest.fixture(autouse=True)
@@ -187,6 +189,101 @@ def test_run_manifest_requires_aware_time():
     assert RunManifest(started_at=datetime(2025, 1, 1, tzinfo=UTC), **fields)
     with pytest.raises(ValidationError):
         RunManifest(started_at=datetime(2025, 1, 1), **fields)
+
+
+DOCUMENTED_EXTRA_BODY = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_documented_reasoning_setup_loads_and_is_inherited(tmp_path):
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY" in text
+    assert "enable_thinking = false" in text
+    uncommented = text.replace("# extra_body = {", "extra_body = {").replace(
+        "\ntimeout_seconds = 60\n", "\ntimeout_seconds = 180\n"
+    )
+    path = tmp_path / "agentmem.toml"
+    path.write_text(uncommented, encoding="utf-8")
+    settings = load_settings(path, env={})
+    for table in (settings.models.extraction, settings.models.judge, settings.models.synthesis):
+        assert table.extra_body == DOCUMENTED_EXTRA_BODY
+        assert table.timeout_seconds == 180
+
+
+def test_documented_env_form_gives_the_documented_extra_body():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": (
+            '{"chat_template_kwargs": {"enable_thinking": false}}'
+        )
+    }
+    settings = load_settings(env=env)
+    assert settings.models.extraction.extra_body == DOCUMENTED_EXTRA_BODY
+
+
+def test_usage_doc_reasoning_section_and_snippets_match_loader(tmp_path):
+    doc = USAGE_DOC.read_text(encoding="utf-8")
+    heading = "## Reasoning models and a single local server"
+    assert heading in doc
+    section = doc.split(heading, 1)[1].split("\n## ", 1)[0]
+
+    for phrase in (
+        "[models.extraction]",
+        "inherit",
+        "ADR-0010",
+        "Qwen3",
+        "llama-server",
+        "enable_thinking = false",
+        "timeout_seconds",
+        "default 60",
+        "max_tokens",
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY",
+    ):
+        assert phrase in section
+
+    toml_match = re.search(r"```toml\n(.*?)\n```", section, re.DOTALL)
+    assert toml_match is not None
+    cfg = tmp_path / "usage.toml"
+    cfg.write_text(toml_match.group(1), encoding="utf-8")
+    settings = load_settings(cfg, env={})
+    for table in (
+        settings.models.extraction,
+        settings.models.gardener,
+        settings.models.synthesis,
+        settings.models.judge,
+    ):
+        assert table.extra_body == DOCUMENTED_EXTRA_BODY
+        assert table.timeout_seconds == 180
+        assert table.max_tokens == 4096
+
+    env_match = re.search(r"export (AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY)='([^']+)'", section)
+    assert env_match is not None
+    env_settings = load_settings(env={env_match.group(1): env_match.group(2)})
+    assert env_settings.models.extraction.extra_body == DOCUMENTED_EXTRA_BODY
+
+
+def test_example_reasoning_overrides_propagate_to_all_default_models(tmp_path):
+    text = EXAMPLE.read_text(encoding="utf-8")
+    uncommented = (
+        text.replace("# extra_body = {", "extra_body = {")
+        .replace("\ntimeout_seconds = 60\n", "\ntimeout_seconds = 180\n")
+        .replace("\nmax_tokens = 1024\n", "\nmax_tokens = 4096\n")
+    )
+    path = tmp_path / "agentmem.toml"
+    path.write_text(uncommented, encoding="utf-8")
+    settings = load_settings(path, env={})
+    for table in (
+        settings.models.extraction,
+        settings.models.gardener,
+        settings.models.synthesis,
+        settings.models.judge,
+    ):
+        assert table.extra_body == DOCUMENTED_EXTRA_BODY
+        assert table.timeout_seconds == 180
+        assert table.max_tokens == 4096
+
+    env_match = re.search(r"# (AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY)='([^']+)'", text)
+    assert env_match is not None
+    env_settings = load_settings(env={env_match.group(1): env_match.group(2)})
+    assert env_settings.models.extraction.extra_body == DOCUMENTED_EXTRA_BODY
 
 
 def test_example_file_is_valid_and_shows_the_defaults():
