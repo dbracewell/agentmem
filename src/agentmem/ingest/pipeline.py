@@ -57,6 +57,10 @@ _PENDING_KEY = "extract_pending:"
 _MAX_DETAIL_CHARS = 500
 
 
+class ExtractionFailed(RuntimeError):
+    """The extraction model failed for a chunk; the chunk stays pending."""
+
+
 def no_extraction(document: Document, chunk: Chunk) -> None:
     """The default extraction step: do nothing."""
 
@@ -95,7 +99,7 @@ class ClaimExtractionStep:
         """
         result = self._extractor.extract(chunk)
         if result.error is not None:
-            raise RuntimeError(result.error)
+            raise ExtractionFailed(result.error)
         report = IngestReport()
         for item in result.rejected:
             report.claims_rejected += 1

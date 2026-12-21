@@ -11,6 +11,8 @@ from agentmem.eval import harness
 from agentmem.eval.baselines.agentmem_adapter import NO_ANSWER, AgentMemSystem, _pieces
 from agentmem.eval.baselines.base import MemorySystem
 from agentmem.eval.types import BenchInput, BenchItem, Verdict
+from agentmem.ingest.pipeline import ExtractionFailed
+from agentmem.llm.base import LLMError
 from agentmem.llm.fake import ScriptedLLM
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import QueryType
@@ -291,6 +293,51 @@ def test_eval_closes_system_and_judge_once_also_when_the_run_raises(
     assert _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, judge, []) == 1
     assert llm.closed == 1
     assert judge.closed == 1
+
+
+def test_failed_pieces_are_counted_and_the_rest_ingested(hashing_embedder):
+    llm = ScriptedLLM(model_id="scripted-x")
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(max_observation_chars=30), hashing_embedder, router)
+    llm.queue(LLMError("model down"), berlin(), "A summary.", "A summary.", "A summary.")
+    created.ingest([BenchInput(text="Alice lives in Paris.\nAlice lives in Berlin.", at=OLD)])
+    assert created.ingest_stats() == {"extraction_chunks": 2, "extraction_failed": 1}
+    assert created._engine.stats().claims > 0
+    created.close()
+
+
+def test_an_item_whose_pieces_all_fail_raises_with_the_first_message(hashing_embedder):
+    llm = ScriptedLLM(model_id="scripted-x")
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(), hashing_embedder, router)
+    llm.queue(LLMError("model down"), LLMError("second"))
+    with pytest.raises(ExtractionFailed, match="model down"):
+        created.ingest(INPUTS)
+    assert created.ingest_stats() == {"extraction_chunks": 2, "extraction_failed": 2}
+    created.close()
+
+
+def test_a_run_with_failing_extraction_reports_failures_and_item_errors(
+    monkeypatch, tmp_path, hashing_embedder, router, llm
+):
+    items = [
+        BenchItem(
+            item_id=f"i{n}",
+            inputs=INPUTS[:1],
+            question="Where does Alice live?",
+            gold_answer="Paris",
+            query_type=QueryType.FACTUAL,
+        )
+        for n in (1, 2)
+    ]
+    llm.queue(LLMError("model down"), LLMError("model down"))
+    assert _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, FakeJudge(), items) == 0
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["extraction_failed"] == 2
+    assert summary["extraction_chunks"] == 2
+    assert summary["errors"] == 2
+    lines = (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    assert all("ExtractionFailed" in json.loads(line)["error"] for line in lines)
 
 
 def test_eval_fake_runs_offline_with_the_agentmem_system(

@@ -179,6 +179,9 @@ def run_benchmark(
         "ingests": ingest.ingests,
         "ingest_seconds": ingest.seconds,
     }
+    stats_method = getattr(system, "ingest_stats", None)
+    if callable(stats_method):
+        summary.update(stats_method())
     manifest = {
         "benchmark": benchmark,
         "system": summary["system"],
