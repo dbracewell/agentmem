@@ -9,8 +9,8 @@ Environment variables name a key with ``__`` between levels, for example
 ``{`` are read as JSON.
 
 An ``agentmem.toml`` picked up from the working directory, without being named by the caller, is
-untrusted (it may come with a cloned repository): it must not set ``api_key_env``, nor set a
-non-loopback ``base_url`` for a model that ends up with an API key from any layer.
+untrusted (it may come with a cloned repository): it must not set ``api_key_env``, nor set any
+non-loopback ``base_url`` in any ``[models.*]`` table, whether or not an API key is configured.
 """
 
 import functools
@@ -50,6 +50,10 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 class ConfigError(ValueError):
     """The configuration could not be read or is invalid."""
+
+
+class SettingsValidationError(ConfigError):
+    """The ``[models]`` settings failed validation (a usage error, exit 2)."""
 
 
 def expand_user(path: Path) -> Path:
@@ -392,11 +396,16 @@ def load_settings(
     try:
         settings = Settings.model_validate(_merge(file_data, above))
     except ValidationError as error:
+        items = error.errors(include_input=False, include_url=False)
         problems = [
             f"  {'.'.join(str(part) for part in item['loc']) or '(settings)'}: {item['msg']}"
-            for item in error.errors(include_input=False, include_url=False)
+            for item in items
         ]
-        raise ConfigError("invalid configuration:\n" + "\n".join(problems)) from None
+        message = "invalid configuration:\n" + "\n".join(problems)
+        if all(item["loc"][:1] == ("models",) for item in items):
+            # Only model settings are a usage error (exit 2); other invalid settings stay exit 1.
+            raise SettingsValidationError(message) from None
+        raise ConfigError(message) from None
     if path is None:
         _check_implicit_file(file_data, above, settings)
     loaded = expand_user(Path(DEFAULT_CONFIG_FILE if path is None else path))

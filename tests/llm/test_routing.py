@@ -5,7 +5,7 @@ import pytest
 
 from agentmem.config import ConfigError, TieringMode, load_settings
 from agentmem.llm.fake import ScriptedLLM
-from agentmem.llm.routing import ModelRouter, TaskClass
+from agentmem.llm.routing import ModelRouter, TaskClass, build_router
 
 MODELS = {
     task.value: {"model": f"small-{task}", "base_url": f"http://localhost:1/{task}"}
@@ -80,6 +80,21 @@ def test_all_small_ignores_a_broken_frontier_model():
     models = MODELS | {"frontier": {"model": "large", "api_key_env": "UNSET_KEY"}}
     with ModelRouter.from_settings(settings_for("all-small", models), env={}) as router:
         assert "large" not in router.model_ids().values()
+
+
+FRONTIER_ONLY = {"frontier": {"model": "large", "base_url": "http://localhost:1/frontier"}}
+
+
+def test_all_small_with_only_a_frontier_model_builds_no_router():
+    assert build_router(settings_for("all-small", FRONTIER_ONLY)) is None
+
+
+def test_frontier_only_mode_with_a_frontier_model_builds_the_router():
+    # Small sections come from the defaults; frontier-only never builds them.
+    router = build_router(settings_for("frontier-only", FRONTIER_ONLY))
+    assert router is not None
+    with router:
+        assert set(router.model_ids().values()) == {"large"}
 
 
 def test_frontier_only_ignores_broken_small_models():

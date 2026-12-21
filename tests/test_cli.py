@@ -84,6 +84,22 @@ def test_unknown_user_in_db_flag_is_a_config_error(project, capsys):
     assert "RuntimeError" not in error
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        '[models.extraction]\nmodel = "m"\nbase_url = "ftp://models.example.test/v1"\n',
+        '[models.extraction]\nmodel = "m"\nbase_url = "http://user:hunter2@localhost:1/v1"\n',
+        '[models.extraction]\nmodel = "m"\napi_key_env = "sk-hunter2 not a name"\n',
+        '[models.frontier]\nbase_url = "http://localhost:1/v1"\n',
+    ],
+)
+def test_invalid_model_config_is_a_usage_error_without_secrets(tmp_path, capsys, models):
+    config = tmp_path / "cfg.toml"
+    config.write_text(models)
+    assert main(["--config", str(config), "ingest", "."]) == 2
+    assert "hunter2" not in capsys.readouterr().err
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])

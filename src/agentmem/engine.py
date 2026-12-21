@@ -166,6 +166,8 @@ class MemoryEngine:
                 )
             )
         except Exception:
+            if router is not None:
+                router.close()
             store.close()
             raise
         return engine
