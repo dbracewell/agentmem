@@ -31,6 +31,7 @@ def merge(
     *,
     registry: PredicateRegistry | None = None,
     clock: Clock | None = None,
+    overwrite_only: bool = False,
 ) -> MergeRecord:
     """Merge ``losers`` into ``winner`` and return the audit record.
 
@@ -75,11 +76,17 @@ def merge(
         created_at=now,
     )
     store.insert_merge(record)
-    _re_resolve(store, target.entity_id, registry)
+    _re_resolve(store, target.entity_id, registry, overwrite_only)
     return record
 
 
-def undo(store: Store, merge_id: str, *, registry: PredicateRegistry | None = None) -> MergeRecord:
+def undo(
+    store: Store,
+    merge_id: str,
+    *,
+    registry: PredicateRegistry | None = None,
+    overwrite_only: bool = False,
+) -> MergeRecord:
     """Restore the losers of a merge as their own canonical entities and mark it undone.
 
     Entities that were merged into a loser stay with it. Aliases the merge copied are removed.
@@ -115,7 +122,7 @@ def undo(store: Store, merge_id: str, *, registry: PredicateRegistry | None = No
     except StoreError as error:
         raise MergeError(str(error)) from error
     keys |= {k for e in losers for k in _keys(store, e.entity_id)}
-    _resolve(store, keys, registry)
+    _resolve(store, keys, registry, overwrite_only)
     return undone
 
 
@@ -219,9 +226,21 @@ def _keys(store: Store, entity_id: str) -> set[ClaimKey]:
     return {ClaimKey(canonical.entity_id, c.predicate) for c in store.list_claims(entity_id)}
 
 
-def _re_resolve(store: Store, entity_id: str, registry: PredicateRegistry | None) -> None:
-    _resolve(store, _keys(store, entity_id), registry)
+def _re_resolve(
+    store: Store, entity_id: str, registry: PredicateRegistry | None, overwrite_only: bool = False
+) -> None:
+    _resolve(store, _keys(store, entity_id), registry, overwrite_only)
 
 
-def _resolve(store: Store, keys: set[ClaimKey], registry: PredicateRegistry | None) -> None:
-    resolve(store, registry or PredicateRegistry.load(), sorted(keys))
+def _resolve(
+    store: Store,
+    keys: set[ClaimKey],
+    registry: PredicateRegistry | None,
+    overwrite_only: bool = False,
+) -> None:
+    resolve(
+        store,
+        registry or PredicateRegistry.load(),
+        sorted(keys),
+        overwrite_only=overwrite_only,
+    )

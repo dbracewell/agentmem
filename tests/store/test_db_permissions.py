@@ -89,12 +89,14 @@ def test_wal_is_owner_only_after_a_write(tmp_path: Path) -> None:
         assert os.umask(0o022) == 0o022  # the open restored the umask
         wal = Path(f"{path}.wal")
         try:
-            assert wal.is_file(), "the migrations should have written a WAL while open"
+            with store.transaction() as cursor:  # write first, so the WAL certainly exists
+                cursor.execute("CREATE TABLE probe (i INTEGER)")
+                cursor.execute("INSERT INTO probe VALUES (1)")
+            assert wal.is_file(), "a committed write should leave a WAL while open"
             assert _mode(wal) == 0o600
             wal.chmod(0o666)  # simulate DuckDB leaving (or recreating) a loose WAL later
             with store.transaction() as cursor:
-                cursor.execute("CREATE TABLE probe (i INTEGER)")
-                cursor.execute("INSERT INTO probe VALUES (1)")
+                cursor.execute("INSERT INTO probe VALUES (2)")
             assert wal.is_file()
             assert _mode(wal) == 0o600, "the commit backstop must re-tighten the WAL"
             assert os.umask(0o022) == 0o022
@@ -161,6 +163,34 @@ def test_new_scratch_directory_sidecar_is_owner_only(
     path = tmp_path / "db" / "mem.duckdb"
     DuckDBStore(str(path)).close()
     assert _mode(Path(f"{path}.tmp")) == 0o700
+
+
+@posix_only
+def test_spill_files_are_owner_only_after_a_commit(tmp_path: Path) -> None:
+    path = tmp_path / "mem.duckdb"
+    store = DuckDBStore(str(path))
+    try:
+        scratch = Path(f"{path}.tmp")
+        scratch.mkdir(exist_ok=True)
+        scratch.chmod(0o755)
+        nested = scratch / "sub"
+        nested.mkdir()
+        nested.chmod(0o755)
+        spill = nested / "spill.tmp"
+        spill.write_bytes(b"claim data")
+        spill.chmod(0o666)
+        outside = tmp_path / "outside.txt"
+        outside.write_bytes(b"keep")
+        outside.chmod(0o666)
+        (scratch / "link").symlink_to(outside)
+        with store.transaction() as cursor:
+            cursor.execute("CREATE TABLE probe (i INTEGER)")
+        assert _mode(scratch) == 0o700
+        assert _mode(nested) == 0o700
+        assert _mode(spill) == 0o600
+        assert _mode(outside) == 0o666  # links are not followed
+    finally:
+        store.close()
 
 
 @posix_only

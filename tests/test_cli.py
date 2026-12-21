@@ -84,6 +84,22 @@ def test_unknown_user_in_db_flag_is_a_config_error(project, capsys):
     assert "RuntimeError" not in error
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        '[models.extraction]\nmodel = "m"\nbase_url = "ftp://models.example.test/v1"\n',
+        '[models.extraction]\nmodel = "m"\nbase_url = "http://user:hunter2@localhost:1/v1"\n',
+        '[models.extraction]\nmodel = "m"\napi_key_env = "sk-hunter2 not a name"\n',
+        '[models.frontier]\nbase_url = "http://localhost:1/v1"\n',
+    ],
+)
+def test_invalid_model_config_is_a_usage_error_without_secrets(tmp_path, capsys, models):
+    config = tmp_path / "cfg.toml"
+    config.write_text(models)
+    assert main(["--config", str(config), "ingest", "."]) == 2
+    assert "hunter2" not in capsys.readouterr().err
+
+
 def test_version_exits_zero(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])
@@ -486,3 +502,24 @@ def test_tiered_mode_without_a_frontier_model_exits_two(project, capsys):
     (project / "a.md").write_text("x")
     assert main(["--tiering-mode", "tiered", "ingest", "a.md"]) == 2
     assert "large model" in capsys.readouterr().err
+
+
+def test_ingest_skips_custom_config_inside_ingested_directory(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    cfg = notes / "custom.toml"
+    cfg.write_text('[embedding]\nprovider = "hashing"\n')
+    note = notes / "note.md"
+    note.write_text("Alice lives in Paris.")
+    db = tmp_path / "db.duckdb"
+
+    assert main(["--config", str(cfg), "--db", str(db), "ingest", str(notes)]) == 0
+    out = capsys.readouterr().out
+    assert "1 ingested, 0 unchanged" in out
+    with DuckDBStore(db) as store:
+        assert [doc.path for doc in store.list_current_documents()] == [str(note)]

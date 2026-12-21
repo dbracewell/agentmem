@@ -172,7 +172,13 @@ def test_a_stop_set_before_the_job_runs_does_nothing(store, graph):
 
     stats = communities.refresh(store, llm, EMBEDDER, stop=stop)
 
-    assert stats.as_dict() == {"communities": 0, "summarised": 0, "unchanged": 0, "failed": 0}
+    assert stats.as_dict() == {
+        "communities": 0,
+        "summarised": 0,
+        "unchanged": 0,
+        "failed": 0,
+        "deleted": 0,
+    }
     assert llm.calls == [] and store.list_communities() == []
 
 

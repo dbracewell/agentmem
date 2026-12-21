@@ -45,6 +45,7 @@ class RefreshStats:
     summarised: int = 0
     unchanged: int = 0
     failed: int = 0
+    deleted: int = 0
     errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -53,6 +54,7 @@ class RefreshStats:
             "summarised": self.summarised,
             "unchanged": self.unchanged,
             "failed": self.failed,
+            "deleted": self.deleted,
         }
 
 
@@ -143,7 +145,14 @@ def refresh(
     clock = clock or SystemClock()
     stats = RefreshStats()
     stored = {c.community_id: c for c in store.list_communities(level=0)}
-    for community in detect(store, seed=seed, stop=stop):
+    detected = detect(store, seed=seed, stop=stop)
+    if stop is None or not stop.is_set():
+        live = {c.community_id for c in detected}
+        for community_id in stored:
+            if community_id not in live:
+                store.delete_community(community_id)
+                stats.deleted += 1
+    for community in detected:
         if stop is not None and stop.is_set():
             break
         stats.communities += 1

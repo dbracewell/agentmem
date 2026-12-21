@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -47,10 +47,8 @@ from agentmem.models import (
     GraphStats,
     IngestError,
     IngestReport,
-    LinkKind,
     MergeRecord,
     ObservationResult,
-    ProvenanceView,
     QueryType,
     SearchResult,
     Source,
@@ -60,12 +58,16 @@ from agentmem.models import (
 from agentmem.query.retrieval import HybridRetriever
 from agentmem.query.router import MAX_QUERY_CHARS, QueryRouter
 from agentmem.query.synthesis import AnswerSynthesizer
+from agentmem.query.views import build_claim_view
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
 
 MAX_SEARCH_K = 100
 """The most results ``search`` returns per kind, whatever ``k`` is asked."""
+
+MAX_SOURCE_CHARS = 200
+"""The longest ``source`` string an observation stores."""
 
 _DATE_IN_QUERY = re.compile(
     r"\b(?:\d{4}-\d{2}(?:-\d{2})?|(?:[A-Za-z]{3,9}\.? )?(?:\d{1,2}(?:st|nd|rd|th)?,? )?\d{4})\b"
@@ -107,7 +109,7 @@ class MemoryEngine:
         self._clock = clock
         self._embedder = embedder
         self._router = router
-        self._clock = clock
+        self._activity_callback: Callable[[], None] | None = None
         self._predicates = PredicateRegistry.load()
         self._observer: ClaimExtractionStep | None = None
         self._retriever = HybridRetriever(store, embedder)
@@ -167,6 +169,8 @@ class MemoryEngine:
                 )
             )
         except Exception:
+            if router is not None:
+                router.close()
             store.close()
             raise
         return engine
@@ -198,6 +202,12 @@ class MemoryEngine:
                 continue
         if not os.path.exists(target):
             raise FileNotFoundError(f"no such file or directory: {target}")
+        config_path = self.settings.config_path
+        if config_path is not None:
+            skipped.add(os.path.realpath(config_path))
+        if self._in_cache(target):
+            logger.info("skipping %r: it is in the model cache", target)
+            return IngestReport(files_skipped=1)
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
@@ -205,12 +215,31 @@ class MemoryEngine:
         finally:
             if self._router is not None:
                 self._resolve_contradictions()
+            self._notify_activity()
+
+    def _notify_activity(self) -> None:
+        """Tell the attached Gardener (if any) that something happened; never raises."""
+        callback = self._activity_callback
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            logger.exception("gardener activity callback failed")
+
+    def _in_cache(self, target: str) -> bool:
+        """Whether ``target`` is the model cache directory or inside it."""
+        cache = self.settings.embedding.cache_dir.resolve()
+        real = Path(os.path.realpath(target))
+        return real == cache or cache in real.parents
 
     def _ingest_target(
         self, target: str, follow_symlinks: bool = True, skipped: set[str] | None = None
     ) -> IngestReport:
         skipped = skipped or set()
         if not os.path.isdir(target):
+            if skipped and os.path.realpath(target) in skipped:
+                return IngestReport(files_skipped=1)
             return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
         report = IngestReport()
@@ -273,12 +302,24 @@ class MemoryEngine:
         an empty or too long text, a naive ``observed_at`` or an empty ``source``; nothing is
         written then.
         """
+        result = self._add_observation(text, source, observed_at, metadata)
+        self._notify_activity()
+        return result
+
+    def _add_observation(
+        self,
+        text: str,
+        source: str,
+        observed_at: datetime | None,
+        metadata: dict[str, Any] | None,
+    ) -> ObservationResult:
         if not text.strip():
             raise ValueError("text must not be empty")
         limit = self.settings.max_observation_chars
         if len(text) > limit:
             raise ValueError(f"text is longer than {limit} characters")
-        if not source.strip():
+        source = source.strip()[:MAX_SOURCE_CHARS]
+        if not source:
             raise ValueError("source must not be empty")
         if observed_at is not None and observed_at.tzinfo is None:
             raise ValueError("observed_at must be timezone-aware")
@@ -338,6 +379,18 @@ class MemoryEngine:
 
         Raise ``ValueError`` for ``k < 1``, a naive time or an unknown ``mode``.
         """
+        result = self._search(query, k, as_of, known_at, mode)
+        self._notify_activity()
+        return result
+
+    def _search(
+        self,
+        query: str,
+        k: int,
+        as_of: datetime | None,
+        known_at: datetime | None,
+        mode: str | None,
+    ) -> SearchResult:
         if mode not in (None, "hybrid"):
             raise ValueError(f"unknown search mode {mode!r}")
         if k < 1:
@@ -472,45 +525,7 @@ class MemoryEngine:
         )
 
     def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
-        if links is None:
-            links = [
-                link
-                for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
-                if link.from_claim_id == claim.claim_id and self._link_holds(claim, link)
-            ]
-        if claim.object_entity_id is not None:
-            obj = self._entity_name(claim.object_entity_id)
-        else:
-            obj = claim.object_literal or claim.object_norm
-        provenance = []
-        for record in self._store.get_provenance(claim.claim_id, live_only=True):
-            document = self._store.get_document(record.doc_id)
-            provenance.append(
-                ProvenanceView(
-                    path=document.path if document else "",
-                    chunk_id=record.chunk_id,
-                    quote=record.quote,
-                )
-            )
-        return ClaimView(
-            claim_id=claim.claim_id,
-            version_id=claim.version_id,
-            subject_id=claim.subject_id,
-            subject=self._entity_name(claim.subject_id),
-            predicate=claim.predicate,
-            object_entity_id=claim.object_entity_id,
-            object=obj,
-            valid_from=claim.valid_from,
-            valid_from_precision=claim.valid_from_precision,
-            valid_to=claim.valid_to,
-            tx_from=claim.tx_from,
-            tx_to=claim.tx_to,
-            status=claim.status,
-            confidence=claim.confidence,
-            needs_review=claim.needs_review,
-            superseded_by=links[0].to_claim_id if links else None,
-            provenance=provenance,
-        )
+        return build_claim_view(self._store, claim, links=links, link_holds=self._link_holds)
 
     def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
         """Resolve the keys of the claims written since the last resolution.
@@ -544,13 +559,9 @@ class MemoryEngine:
             logger.exception("inline contradiction resolution failed")
         return 0
 
-    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
-        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
-
-        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
-        """
+    def _job_context(self) -> JobContext:
         llm = self._router.client(TaskClass.GARDENER) if self._router is not None else None
-        ctx = JobContext(
+        return JobContext(
             self._store,
             self.settings,
             self._predicates,
@@ -558,11 +569,19 @@ class MemoryEngine:
             llm=llm,
             embedder=self._embedder,
         )
-        return run_jobs(ctx, jobs)
+
+    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
+        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
+
+        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
+        """
+        return run_jobs(self._job_context(), jobs)
 
     def gardener(self) -> Gardener:
         """A Gardener thread for this engine's store; the caller starts and stops it."""
-        return Gardener(JobContext(self._store, self.settings, self._predicates), clock=self._clock)
+        gardener = Gardener(self._job_context(), clock=self._clock)
+        self._activity_callback = gardener.notify_activity
+        return gardener
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""
@@ -570,7 +589,12 @@ class MemoryEngine:
 
     def undo_merge(self, merge_id: str) -> MergeRecord:
         """Undo a merge. Raise ``MergeError`` for an unknown or already undone merge."""
-        return dedup.undo(self._store, merge_id, registry=self._predicates)
+        return dedup.undo(
+            self._store,
+            merge_id,
+            registry=self._predicates,
+            overwrite_only=self.settings.ablation.overwrite_only,
+        )
 
     def document_paths(self) -> list[str]:
         """The paths of the files that are currently ingested."""

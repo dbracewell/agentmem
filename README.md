@@ -27,6 +27,14 @@ This project addresses knowledge rot through a **Self-Healing Local Knowledge & 
 
 ---
 
+## Documentation
+
+* [Usage guide](docs/usage.md): every command and flag, and the config file.
+* [MCP client setup](docs/mcp-setup.md): register `agentmem serve` in Claude Code and Claude Desktop.
+* [Ablation flags](docs/ablations.md)
+
+---
+
 ## System Architecture
 
 ```text

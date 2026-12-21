@@ -23,6 +23,7 @@ _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _CONNECT_TIMEOUT = 10.0
 _RETRIES = 2
 _BACKOFF_SECONDS = 0.1
+_monotonic = time.monotonic  # replaceable in tests
 
 
 class OpenAICompatibleClient:
@@ -43,6 +44,7 @@ class OpenAICompatibleClient:
         key = _api_key(settings, os.environ if env is None else env)
         self._url = url
         self._model = settings.model
+        self._timeout = float(settings.timeout_seconds)
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
         loopback = is_loopback_host(url.host)
@@ -127,21 +129,33 @@ class OpenAICompatibleClient:
 
     def _post(self, body: dict[str, Any]) -> tuple[int, bytes]:
         """Send the request and read at most ``_MAX_RESPONSE_BYTES`` of the reply."""
+        deadline = _monotonic() + self._timeout
         with self._http.stream("POST", self._url, json=body) as response:
             if not response.is_success:
                 return response.status_code, b""
+            # Refuse any content coding: decompression could expand a small chunk far past the cap.
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            if encoding not in ("", "identity"):
+                raise LLMError("the model server reply uses an unsupported content encoding")
             declared = response.headers.get("content-length", "")
             if declared.isascii() and declared.isdigit():
                 if len(declared) > 15 or int(declared) > _MAX_RESPONSE_BYTES:
                     raise _ResponseTooLarge
             chunks: list[bytes] = []
             size = 0
-            # The cap applies to decoded bytes, so a compressed reply cannot expand past it.
-            for chunk in response.iter_bytes():
+            # iter_raw: no decoder runs, so the cap applies to the bytes actually received.
+            # (A test transport may hand over an already-read body; no decoder applies then either.)
+            raw = response.iter_bytes() if response.is_stream_consumed else response.iter_raw()
+            for chunk in raw:
+                if _monotonic() > deadline:
+                    # Per-read timeouts do not bound a server that trickles bytes.
+                    raise httpx.ReadTimeout("total response duration exceeded")
                 size += len(chunk)
                 if size > _MAX_RESPONSE_BYTES:
                     raise _ResponseTooLarge
                 chunks.append(chunk)
+            if _monotonic() > deadline:
+                raise httpx.ReadTimeout("total response duration exceeded")
             return response.status_code, b"".join(chunks)
 
 

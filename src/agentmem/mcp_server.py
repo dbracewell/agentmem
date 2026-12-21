@@ -29,6 +29,7 @@ MAX_QUERY_CHARS = 2_000
 MAX_SUBJECT_CHARS = 500
 MAX_SOURCE_CHARS = 200
 MAX_K = 100
+MAX_TEXT_CEILING_CHARS = 10_000_000
 DEFAULT_MAX_OBSERVATION_CHARS = 20_000
 
 
@@ -45,7 +46,12 @@ class EngineLike(Protocol):
 
 
 def _utc(parsed: datetime) -> datetime:
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("date is out of range") from None
 
 
 def _parse_iso(value: object) -> object:
@@ -84,6 +90,10 @@ class _Input(BaseModel):
             if isinstance(value, str):
                 if "\x00" in value:
                     raise ValueError(f"{name}: must not contain NUL bytes")
+                try:
+                    value.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ValueError(f"{name}: must be valid UTF-8 text") from None
                 cap = cls._caps.get(name)
                 if cap is not None and len(value) > cap:
                     raise ValueError(f"{name}: longer than {cap} characters")
@@ -108,7 +118,8 @@ class ObservationInput(_Input):
     _caps: ClassVar[dict[str, int]] = {"source": MAX_SOURCE_CHARS}
     _single_line: ClassVar[frozenset[str]] = frozenset({"source"})
 
-    text: str = Field(min_length=1)
+    # build_server enforces the configured (smaller) cap on the raw text first.
+    text: str = Field(min_length=1, max_length=MAX_TEXT_CEILING_CHARS)
     observed_at: datetime | None = None
     source: str = Field(default="agent", min_length=1, max_length=MAX_SOURCE_CHARS)
 
@@ -249,11 +260,11 @@ def build_server(
 
 def main() -> None:
     """Open the engine from the configuration and serve MCP on stdio."""
+    from agentmem.cli import _open_engine
     from agentmem.config import load_settings
-    from agentmem.engine import MemoryEngine
 
     configure_logging()
-    engine = MemoryEngine.open(load_settings())
+    engine = _open_engine(load_settings())
     try:
         server = build_server(engine, max_observation_chars=engine.settings.max_observation_chars)
         server.run("stdio")
