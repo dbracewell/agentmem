@@ -122,6 +122,8 @@ def test_ci_ok_job_configuration() -> None:
         ("success skipped success success", False),
         ("success cancelled success success", False),
         ("failure skipped cancelled success", False),
+        ("", False),
+        ("   ", False),
     ],
 )
 def test_ci_ok_gate_script_results(results: str, expect_pass: bool) -> None:
@@ -140,6 +142,40 @@ def test_ci_ok_gate_script_results(results: str, expect_pass: bool) -> None:
         assert completed.returncode == 0, completed.stdout + completed.stderr
     else:
         assert completed.returncode != 0, f"expected failure for RESULTS={results!r}"
+
+
+def test_every_action_is_pinned_to_a_sha_with_version_comment() -> None:
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    uses = [line for line in lines if re.match(r"^\s*-?\s*uses:", line)]
+    assert uses
+    for line in uses:
+        assert re.search(r"uses:\s*[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+(\.\d+)*\s*$", line), (
+            f"unpinned or uncommented action: {line!r}"
+        )
+
+
+def test_every_checkout_disables_persisted_credentials() -> None:
+    for name, body in _job_blocks(WORKFLOW.read_text(encoding="utf-8")).items():
+        steps = re.split(r"(?m)^      - ", body)
+        for step in steps:
+            if step.startswith("uses: actions/checkout@"):
+                assert re.search(r"^\s+persist-credentials:\s*false\s*$", step, re.MULTILINE), (
+                    f"{name}: checkout must set persist-credentials: false"
+                )
+
+
+def test_every_job_has_timeout_and_ci_ok_has_no_permissions() -> None:
+    jobs = _job_blocks(WORKFLOW.read_text(encoding="utf-8"))
+    for name, body in jobs.items():
+        match = re.search(r"^    timeout-minutes:\s*(\d+)\s*$", body, re.MULTILINE)
+        assert match, f"{name} must set timeout-minutes"
+        assert int(match.group(1)) == (5 if name == "ci-ok" else 15)
+    assert re.search(r"^    permissions:\s*\{\}\s*$", jobs["ci-ok"], re.MULTILINE)
+
+
+def test_dependabot_updates_github_actions() -> None:
+    text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    assert re.search(r"package-ecosystem:\s*[\"']?github-actions[\"']?", text)
 
 
 def test_readme_ci_badge_points_at_workflow() -> None:

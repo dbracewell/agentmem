@@ -60,15 +60,6 @@ def test_a_negative_limit_is_a_usage_error(limit, config, capsys):
     assert "--limit" in capsys.readouterr().err
 
 
-def test_the_agentmem_system_is_not_available_yet(config, capsys):
-    config.write_text('[embedding]\nprovider = "hashing"\n[eval]\nsystem = "agentmem"\n')
-    code = main(
-        ["eval", "longmemeval", "--config", str(config), "--data", str(FIXTURE), "--limit", "1"]
-    )
-    assert code == 1
-    assert "not available yet" in capsys.readouterr().err
-
-
 def test_item_failures_are_reported_and_the_command_still_succeeds(
     offline, monkeypatch, tmp_path, config, capsys
 ):

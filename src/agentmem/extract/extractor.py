@@ -18,6 +18,7 @@ from agentmem.extract.schema import (
     ExtractedClaim,
     ExtractionResult,
     RejectedClaim,
+    clean_text,
 )
 from agentmem.llm.base import LLMClient, LLMError, LLMReplyError
 from agentmem.models import Chunk
@@ -154,6 +155,8 @@ def _ground(claim: ExtractedClaim, text: str) -> ExtractedClaim:
         raise ValueError("start_offset/end_offset: not a passage of the source text")
     if end - start > MAX_QUOTE_CHARS:
         raise ValueError("the quoted passage is too long")
-    return claim.model_copy(
-        update={"quote": text[start:end], "start_offset": start, "end_offset": end}
-    )
+    # Offsets point at the original text; only the stored quote is cleaned.
+    quote = clean_text(text[start:end], keep_line_breaks=True)
+    if not quote:
+        raise ValueError("quote: only control characters")
+    return claim.model_copy(update={"quote": quote, "start_offset": start, "end_offset": end})

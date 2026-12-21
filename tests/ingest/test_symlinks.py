@@ -29,12 +29,33 @@ def test_symlink_swapped_in_after_the_check_is_refused(tmp_path, monkeypatch):
     target.write_text("secret")
     link = tmp_path / "note.md"
     link.symlink_to(target)
-    # The pre-check sees a regular file; only the open can still refuse the link.
-    monkeypatch.setattr(os.path, "islink", lambda p: False)
     if not hasattr(os, "O_NOFOLLOW"):
         pytest.skip("platform has no O_NOFOLLOW")
-    with pytest.raises(LoadError, match="symbolic link"):
+    # load_file has no islink pre-check on this path (the watcher/engine do that
+    # before calling), so nothing is patched: only O_NOFOLLOW refuses the link.
+    with pytest.raises(LoadError) as info:
         load_file(link, follow_symlinks=False)
+    assert info.value.reason == "symbolic link"
+
+
+def test_import_survives_a_platform_without_emlink(monkeypatch):
+    import errno
+    import importlib
+
+    from agentmem.ingest import loaders
+
+    snapshot = dict(vars(loaders))
+    monkeypatch.delattr(errno, "EMLINK", raising=False)
+    try:
+        reloaded = importlib.reload(loaders)
+        assert errno.ELOOP in reloaded._SYMLINK_ERRNOS
+        assert None not in reloaded._SYMLINK_ERRNOS
+    finally:
+        monkeypatch.undo()
+        # A reload rebinds classes such as LoadError; put the originals back so
+        # other modules and tests keep seeing the same objects.
+        vars(loaders).clear()
+        vars(loaders).update(snapshot)
 
 
 def test_pipeline_reports_a_refused_symlink_as_skipped(engine, tmp_path):

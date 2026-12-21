@@ -1,0 +1,18 @@
+{
+  "benchmark": "longmemeval",
+  "system": "agentmem",
+  "items": 1,
+  "answered": 0,
+  "errors": 1,
+  "judge_accuracy": null,
+  "judge_correct": 0,
+  "judge_judged": 0,
+  "judge_unparseable": 0,
+  "contradiction_accuracy": null,
+  "contradiction_judged": 0,
+  "token_f1": null,
+  "exact_match": null,
+  "latency_p95_seconds": null,
+  "throughput_items_per_second": 34.90848200654247,
+  "vram_mib": null
+}

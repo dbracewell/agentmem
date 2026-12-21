@@ -21,6 +21,7 @@ import httpx
 from agentmem.config import ConfigError, ModelSettings, Settings, TieringMode
 from agentmem.llm.base import LLMClient, LLMError
 from agentmem.llm.openai_compat import OpenAICompatibleClient
+from agentmem.netutil import is_loopback_host
 
 
 class TaskClass(StrEnum):
@@ -127,6 +128,51 @@ class ModelRouter:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def build_router(settings: Settings) -> ModelRouter | None:
+    """The router for ``settings``, or ``None`` when no model endpoint is configured.
+
+    A model is configured when ``[models.extraction]`` or ``[models.frontier]`` is set, or the
+    tiering mode asks for the large model. Without one, ingestion leaves chunks pending.
+    Raises ``ConfigError`` when the configured models cannot be used.
+    """
+    models = settings.models
+    configured = (
+        "extraction" in models.model_fields_set
+        or models.frontier is not None
+        or settings.ablation.tiering_mode is not TieringMode.ALL_SMALL
+    )
+    if not configured:
+        return None
+    _require_key_for_remote(settings)
+    return ModelRouter.from_settings(settings)
+
+
+def _require_key_for_remote(settings: Settings) -> None:
+    """Refuse a non-loopback endpoint without an API key in any section the mode builds.
+
+    Document chunks go to the endpoint, so a remote one must be a deliberate, keyed choice.
+    The message never echoes the URL.
+    """
+    large_tasks = _LARGE_TASKS[settings.ablation.tiering_mode]
+    sections: list[tuple[str, ModelSettings | None]] = [
+        (task.value, getattr(settings.models, task.value))
+        for task in TaskClass
+        if task not in large_tasks
+    ]
+    if large_tasks:
+        sections.append(("frontier", settings.models.frontier))
+    for name, model in sections:
+        if model is None or is_loopback_host(httpx.URL(model.base_url).host):
+            continue
+        has_key = model.api_key_env is not None or (
+            model.api_key is not None and bool(model.api_key.get_secret_value().strip())
+        )
+        if not has_key:
+            raise ConfigError(
+                f"models.{name}: a non-loopback base_url needs an API key (api_key or api_key_env)"
+            )
 
 
 def _no_large_model(mode: TieringMode) -> ConfigError:

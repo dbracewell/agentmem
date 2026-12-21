@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from agentmem import __version__
@@ -16,6 +18,7 @@ from agentmem.config import (
     DEFAULT_CONFIG_FILE,
     ConfigError,
     Settings,
+    TieringMode,
     expand_user,
     load_settings,
 )
@@ -28,8 +31,9 @@ from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
 from agentmem.llm.base import LLMError
+from agentmem.llm.routing import build_router
 from agentmem.logging import configure_logging
-from agentmem.models import IngestReport
+from agentmem.models import ClaimStatus, IngestReport
 from agentmem.store.base import StoreError
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,10 @@ dim = 384
 """
 
 
+class _UsageError(Exception):
+    """A usage problem, such as an unusable model configuration: exit code 2."""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentmem",
@@ -76,6 +84,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--disable-gardener", action="store_true", default=None, help="run no Gardener jobs"
     )
 
+    parser.add_argument(
+        "--overwrite-only",
+        action="store_true",
+        default=None,
+        help="ablation: resolve contradictions by overwriting the old claim row (no history)",
+    )
+    parser.add_argument(
+        "--tiering-mode",
+        choices=[mode.value for mode in TieringMode],
+        default=None,
+        help="ablation: which models serve which tasks (default: all-small)",
+    )
+
     commands = parser.add_subparsers(title="commands", metavar="COMMAND")
     init = commands.add_parser("init", help="create the database and a default config file")
     init.set_defaults(run=_init)
@@ -84,6 +105,10 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.set_defaults(run=_ingest)
     watch = commands.add_parser("watch", help="ingest the configured sources, then follow changes")
     watch.set_defaults(run=_watch)
+    serve = commands.add_parser(
+        "serve", help="run the MCP stdio server with the watcher and the Gardener"
+    )
+    serve.set_defaults(run=_serve)
     evaluate = commands.add_parser("eval", help="run a benchmark against the configured system")
     evaluate.add_argument("benchmark", metavar="BENCH", choices=sorted(harness.BENCHMARKS))
     evaluate.add_argument(
@@ -95,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
+    )
+    evaluate.add_argument(
+        "--system",
+        choices=["vector_rag", "agentmem"],
+        help="memory system to benchmark (default: eval.system in the config)",
     )
     evaluate.set_defaults(run=_eval)
     garden = commands.add_parser("garden", help="run the Gardener jobs")
@@ -109,7 +139,33 @@ def build_parser() -> argparse.ArgumentParser:
     undo = merge_commands.add_parser("undo", help="undo a merge")
     undo.add_argument("merge_id", metavar="MERGE_ID")
     undo.set_defaults(run=_merges_undo)
+    query = commands.add_parser("query", help="search the memory")
+    query.add_argument("text", metavar="TEXT")
+    query.add_argument("--as-of", type=_iso_time, metavar="ISO", help="claims valid at this time")
+    query.add_argument(
+        "--known-at", type=_iso_time, metavar="ISO", help="only what was recorded by this time"
+    )
+    query.add_argument("--debug", action="store_true", help="print the query type")
+    query.set_defaults(run=_query)
+    timeline = commands.add_parser("timeline", help="print the history of a subject")
+    timeline.add_argument("subject", metavar="SUBJECT")
+    timeline.add_argument("predicate", nargs="?", metavar="PREDICATE")
+    timeline.set_defaults(run=_timeline)
     return parser
+
+
+def _iso_time(value: str) -> datetime:
+    """An ISO 8601 date or datetime; without a zone it is UTC."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not an ISO 8601 date or datetime: {_printable(value[:40])!r}"
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _job_help() -> str:
@@ -125,6 +181,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return args.run(args)
+    except _UsageError as error:
+        _error(str(error))
+        return 2
     except (ConfigError, StoreError, EmbedderError, OSError) as error:
         _error(str(error))
     except Exception as error:
@@ -148,7 +207,7 @@ def _init(args: argparse.Namespace) -> int:
 def _ingest(args: argparse.Namespace) -> int:
     total_failed = False
     config = args.config or DEFAULT_CONFIG_FILE
-    with MemoryEngine.open(_load(args)) as engine:
+    with _open_engine(_load(args)) as engine:
         for path in args.paths:
             try:
                 report = engine.ingest_path(path, skip=[config])
@@ -169,7 +228,7 @@ def _watch(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    with MemoryEngine.open(settings) as engine:
+    with _open_engine(settings) as engine:
         watcher = SourceWatcher(
             engine, settings.sources, debounce_seconds=settings.ingest.debounce_seconds
         )
@@ -185,11 +244,60 @@ def _watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(args: argparse.Namespace) -> int:
+    """MCP on the main thread (stdout is its channel), the watcher and Gardener in threads."""
+    from agentmem.mcp_server import build_server
+
+    settings = _load(args)
+    with MemoryEngine.open(settings) as engine:
+        watcher: SourceWatcher | None = None
+        reconciler: threading.Thread | None = None
+        gardener = None if settings.ablation.disable_gardener else engine.gardener()
+        try:
+            if settings.sources:
+                watcher = SourceWatcher(
+                    engine, settings.sources, debounce_seconds=settings.ingest.debounce_seconds
+                )
+                watcher.start()
+                reconciler = threading.Thread(
+                    target=_reconcile, args=(watcher,), name="agentmem-reconcile", daemon=True
+                )
+                reconciler.start()
+            if gardener is not None:
+                gardener.start()
+            server = build_server(engine, max_observation_chars=settings.max_observation_chars)
+            server.run("stdio")
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if gardener is not None:
+                gardener.stop()
+            if watcher is not None:
+                watcher.stop()
+            if reconciler is not None:
+                reconciler.join(5.0)
+    return 0
+
+
+def _reconcile(watcher: SourceWatcher) -> None:
+    try:
+        report = watcher.reconcile()
+        logger.info(
+            "reconciled sources: %d ingested, %d errors", report.files_ingested, len(report.errors)
+        )
+    except Exception:
+        logger.exception("reconcile failed")
+
+
 def _eval(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 0:
         print("agentmem: error: --limit must not be negative", file=sys.stderr)
         return 2
     settings = load_settings(args.eval_config or args.config)
+    if args.system:
+        settings = settings.model_copy(
+            update={"eval": settings.eval.model_copy(update={"system": args.system})}
+        )
     data = Path(args.data) if args.data else None
     out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
     try:
@@ -266,10 +374,94 @@ def _merges_undo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _query(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        result = engine.search(args.text, as_of=args.as_of, known_at=args.known_at)
+    if args.debug:
+        route = f"{result.route} (fell back from {result.query_type})" if result.fell_back else ""
+        print(f"query type: {result.query_type}")
+        print(f"route: {route or result.route}")
+    if result.answer is not None:
+        print(f"answer: {_printable(' '.join(result.answer.split()))}")
+        if result.cited_claim_ids:
+            print(f"cited claims: {', '.join(_printable(c) for c in result.cited_claim_ids)}")
+    if not (result.snippets or result.claims or result.communities):
+        print("no results")
+        return 0
+    if result.communities:
+        print("communities:")
+        for com in result.communities:
+            text = " ".join(com.summary.split())
+            if len(text) > 200:
+                text = text[:200] + "..."
+            print(f"  [{com.score:.3f}] {_printable(text)}")
+    if result.snippets:
+        print("snippets:")
+        for s in result.snippets:
+            text = " ".join(s.text.split())
+            if len(text) > 200:
+                text = text[:200] + "..."
+            print(f"  [{s.score:.3f}] {_printable(s.path)}: {_printable(text)}")
+    if result.claims:
+        print("claims:")
+        for c in result.claims:
+            until = f" until {c.valid_to.isoformat()}" if c.valid_to else ""
+            print(
+                f"  {_printable(c.subject)} {_printable(c.predicate)} {_printable(c.object)} "
+                f"(from {c.valid_from.isoformat()}{until}; confidence {c.confidence:.2f})"
+            )
+            for p in c.provenance:
+                print(f"    source: {_printable(p.path)}")
+    return 0
+
+
+def _timeline(args: argparse.Namespace) -> int:
+    with MemoryEngine.open(_load(args)) as engine:
+        result = engine.timeline(args.subject, args.predicate)
+    if result.canonical_name is None:
+        _error(f"subject not found: {_printable(args.subject)}")
+        return 1
+    print(f"{_printable(result.canonical_name)}")
+    if not result.entries:
+        print("no claims")
+        return 0
+    for c in sorted(result.entries, key=lambda e: (e.valid_from, e.tx_from)):
+        until = c.valid_to.isoformat() if c.valid_to else "now"
+        marker = f" [superseded by {c.superseded_by}]" if c.superseded_by else ""
+        if c.status != ClaimStatus.ACTIVE and not marker:
+            marker = f" [{c.status}]"
+        print(
+            f"{c.valid_from.isoformat()} .. {until}  {_printable(c.predicate)} = "
+            f"{_printable(c.object)}{marker}"
+        )
+    return 0
+
+
+def _open_engine(settings: Settings) -> MemoryEngine:
+    """Open the engine with the model router the settings describe (none: chunks stay pending)."""
+    try:
+        router = build_router(settings)
+    except ConfigError as error:
+        raise _UsageError(str(error)) from None
+    try:
+        return MemoryEngine.open(settings, router=router)
+    except BaseException:
+        if router is not None:
+            router.close()
+        raise
+
+
 def _load(args: argparse.Namespace) -> Settings:
     overrides: dict[str, object] = {"db_path": args.db}
+    ablation: dict[str, object] = {}
     if args.disable_gardener:
-        overrides["ablation"] = {"disable_gardener": True}
+        ablation["disable_gardener"] = True
+    if args.overwrite_only:
+        ablation["overwrite_only"] = True
+    if args.tiering_mode is not None:
+        ablation["tiering_mode"] = args.tiering_mode
+    if ablation:
+        overrides["ablation"] = ablation
     return load_settings(args.config, overrides=overrides)
 
 

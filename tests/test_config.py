@@ -40,6 +40,7 @@ def test_defaults_match_the_architecture():
     assert settings.models.synthesis.base_url == "http://localhost:8080/v1"
     assert settings.models.frontier is None
     assert settings.resolver.vector_threshold == 0.88
+    assert settings.resolver.type_aliases == {}
     assert settings.gardener.interval_seconds == 300
     assert settings.decay.enabled is False
     assert settings.ablation.tiering_mode is TieringMode.ALL_SMALL
@@ -374,6 +375,10 @@ REMOTE = '[models.extraction]\nbase_url = "https://models.example.test/v1"\n'
         (REMOTE, {"AGENTMEM_MODELS__EXTRACTION__API_KEY": "k"}),
         (REMOTE, {"AGENTMEM_MODELS__EXTRACTION__API_KEY_ENV": "K"}),
         (REMOTE.replace("models.example", "localhost.example") + 'api_key = "k"\n', {}),
+        # A remote endpoint without a key would still receive the document chunks.
+        (REMOTE, {}),
+        (REMOTE + 'api_key = ""\n', {}),
+        (REMOTE, {"AGENTMEM_MODELS__GARDENER__API_KEY": "k"}),
     ],
 )
 def test_implicit_file_may_not_send_secrets(tmp_path, toml, env):
@@ -387,8 +392,6 @@ def test_implicit_file_may_not_send_secrets(tmp_path, toml, env):
 @pytest.mark.parametrize(
     ("toml", "env"),
     [
-        (REMOTE, {}),
-        (REMOTE + 'api_key = ""\n', {}),
         ('[models.extraction]\nbase_url = "http://127.0.0.2:1/v1"\napi_key = "k"\n', {}),
         ('[models.extraction]\nbase_url = "http://[::1]:1/v1"\napi_key = "k"\n', {}),
         ('[models.extraction]\nbase_url = "http://LOCALHOST/v1"\napi_key = "k"\n', {}),
@@ -400,8 +403,6 @@ def test_implicit_file_may_not_send_secrets(tmp_path, toml, env):
                 "AGENTMEM_MODELS__EXTRACTION__API_KEY": "k",
             },
         ),
-        # The remote endpoint and the key belong to different models.
-        (REMOTE, {"AGENTMEM_MODELS__GARDENER__API_KEY": "k"}),
     ],
 )
 def test_implicit_file_that_sends_no_secret_loads(tmp_path, toml, env):

@@ -37,7 +37,12 @@ _TEXT_NAMES = {"readme", "license", "changelog", "notice"}
 _CONTROL_BYTES = bytes(set(range(32)) - {8, 9, 10, 11, 12, 13, 27}) + b"\x7f"
 _MAX_CONTROL_FRACTION = 0.1
 # open(O_NOFOLLOW) on a symlink fails with ELOOP (Linux, macOS) or EMLINK (FreeBSD).
-_SYMLINK_ERRNOS = {errno.ELOOP, errno.EMLINK}
+# CPython defines some errno names only where the platform has them.
+_SYMLINK_ERRNOS = {
+    code
+    for code in (getattr(errno, name, None) for name in ("ELOOP", "EMLINK"))
+    if code is not None
+}
 
 
 class LoadError(Exception):

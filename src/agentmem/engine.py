@@ -2,10 +2,11 @@
 
 import logging
 import os
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import numpy as np
 
@@ -16,9 +17,13 @@ from agentmem.embed.factory import create_embedder, embedding_identity
 from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import Cardinality, PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
+from agentmem.extract.temporal_anchor import parse_temporal_anchor
 from agentmem.gardener import dedup
 from agentmem.gardener.contradictions import ContradictionResolver
 from agentmem.gardener.jobs import JobContext, run_jobs
+from agentmem.gardener.scheduler import Gardener
+from agentmem.ids import new_id
+from agentmem.ingest.hashing import text_hash
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import (
     ClaimExtractionStep,
@@ -27,12 +32,16 @@ from agentmem.ingest.pipeline import (
     add_report,
     no_extraction,
 )
+from agentmem.llm.base import LLMClient
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import (
+    Chunk,
     Claim,
     ClaimLink,
     ClaimStatus,
     ClaimView,
+    CommunitySummary,
+    Document,
     Entity,
     GardenerReport,
     GraphStats,
@@ -40,12 +49,39 @@ from agentmem.models import (
     IngestReport,
     LinkKind,
     MergeRecord,
+    ObservationResult,
     ProvenanceView,
+    QueryType,
+    SearchResult,
+    Source,
+    SourceKind,
     Timeline,
 )
+from agentmem.query.retrieval import HybridRetriever
+from agentmem.query.router import MAX_QUERY_CHARS, QueryRouter
+from agentmem.query.synthesis import AnswerSynthesizer
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
+
+MAX_SEARCH_K = 100
+"""The most results ``search`` returns per kind, whatever ``k`` is asked."""
+
+_DATE_IN_QUERY = re.compile(
+    r"\b(?:\d{4}-\d{2}(?:-\d{2})?|(?:[A-Za-z]{3,9}\.? )?(?:\d{1,2}(?:st|nd|rd|th)?,? )?\d{4})\b"
+)
+
+
+def _date_in(query: str) -> datetime | None:
+    """The first date the query states (``2023``, ``March 2023``, ``2023-03-05``), else None."""
+    for match in _DATE_IN_QUERY.finditer(query[:MAX_QUERY_CHARS]):
+        text = match.group(0)
+        for candidate in (text, text[-4:]):
+            value = parse_temporal_anchor(candidate).value
+            if value is not None:
+                return value
+    return None
+
 
 # Never scanned in a directory, besides hidden files and folders.
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__"})
@@ -62,17 +98,24 @@ class MemoryEngine:
         *,
         clock: Clock,
         router: ModelRouter | None = None,
+        synthesis_llm: LLMClient | None = None,
     ) -> None:
         self.settings = settings
+        self._query_router = QueryRouter()  # rules only: no model call to classify a query
+        self._synthesizer = AnswerSynthesizer(synthesis_llm) if synthesis_llm is not None else None
         self._store = store
+        self._clock = clock
         self._embedder = embedder
         self._router = router
+        self._clock = clock
         self._predicates = PredicateRegistry.load()
+        self._observer: ClaimExtractionStep | None = None
+        self._retriever = HybridRetriever(store, embedder)
         step: ExtractStep = no_extraction
         if router is None:
             logger.info("no model router: claims are not extracted")
         else:
-            step = ClaimExtractionStep(
+            step = self._observer = ClaimExtractionStep(
                 store,
                 ClaimExtractor(
                     router.client(TaskClass.EXTRACTION),
@@ -94,8 +137,12 @@ class MemoryEngine:
         clock: Clock | None = None,
         embedder: Embedder | None = None,
         router: ModelRouter | None = None,
+        synthesis_llm: LLMClient | None = None,
     ) -> Self:
         """Open (and create or upgrade) the database at ``settings.db_path``.
+
+        ``synthesis_llm`` is the synthesis-tier model; only with it does ``search`` return an
+        ``answer``.
 
         Without an ``embedder``, the configured one is loaded at the first use, so that opening
         a database never needs a model. Raise ``StoreError`` if the database cannot be opened.
@@ -108,7 +155,9 @@ class MemoryEngine:
             embed_model_id=embedder.model_id,
             embed_dim=embedder.dim,
         )
-        engine = cls(settings, store, embedder, clock=clock, router=router)
+        engine = cls(
+            settings, store, embedder, clock=clock, router=router, synthesis_llm=synthesis_llm
+        )
         try:
             store.insert_run_manifest(
                 build_manifest(
@@ -208,6 +257,155 @@ class MemoryEngine:
             # Multi-valued keys have no successors, so they are left for the Gardener sweep.
             self._resolve_contradictions(single_valued_only=True)
         return report
+
+    def add_observation(
+        self,
+        text: str,
+        *,
+        source: str = "agent",
+        observed_at: datetime | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> ObservationResult:
+        """Record a note from an agent and extract its claims like an ingested file.
+
+        The text is data: it is size-capped and delimited in the prompt. Claims without a date
+        of their own are valid from ``observed_at`` (default: now). Raise ``ValueError`` for
+        an empty or too long text, a naive ``observed_at`` or an empty ``source``; nothing is
+        written then.
+        """
+        if not text.strip():
+            raise ValueError("text must not be empty")
+        limit = self.settings.max_observation_chars
+        if len(text) > limit:
+            raise ValueError(f"text is longer than {limit} characters")
+        if not source.strip():
+            raise ValueError("source must not be empty")
+        if observed_at is not None and observed_at.tzinfo is None:
+            raise ValueError("observed_at must be timezone-aware")
+
+        now = self._clock.now()
+        vector = self._embedder.embed([text])[0]
+        chunk = Chunk(
+            ord=0,
+            text=text,
+            text_hash=text_hash(text),
+            start_offset=0,
+            end_offset=len(text),
+            embedding=[float(x) for x in vector],
+        )
+        result = ObservationResult(observation_id=new_id("obs"))
+        with self._store.transaction():
+            known = [
+                s
+                for s in self._store.list_sources()
+                if s.kind is SourceKind.OBSERVATION and s.root_path == source
+            ]
+            if known:
+                source_id = known[0].source_id
+            else:
+                created = Source(root_path=source, kind=SourceKind.OBSERVATION, added_at=now)
+                self._store.add_source(created)
+                source_id = created.source_id
+            written = self._store.put_document(
+                Document(
+                    source_id=source_id,
+                    path=f"observation:{result.observation_id}",
+                    content_hash=text_hash(text),
+                    mtime=observed_at or now,
+                    tx_from=now,
+                    metadata={**(metadata or {}), "source": source},
+                ),
+                [chunk],
+            )
+        if self._observer is None:
+            return result
+        report = self._observer(written.document, written.chunks[0], observed_at)
+        result.claims_added = report.claims_added
+        result.entities_created = report.entities_created
+        result.claims_superseded = self._resolve_contradictions()
+        return result
+
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        as_of: datetime | None = None,
+        known_at: datetime | None = None,
+        mode: str | None = None,
+    ) -> SearchResult:
+        """Hybrid retrieval: snippets, entities and claims (current, or as of a time).
+
+        Raise ``ValueError`` for ``k < 1``, a naive time or an unknown ``mode``.
+        """
+        if mode not in (None, "hybrid"):
+            raise ValueError(f"unknown search mode {mode!r}")
+        if k < 1:
+            raise ValueError("k must be at least 1")
+        k = min(k, MAX_SEARCH_K)
+        for value in (as_of, known_at):
+            if value is not None and value.tzinfo is None:
+                raise ValueError("times must be timezone-aware")
+        if mode == "hybrid":
+            query_type = QueryType.HYBRID
+        else:
+            query_type = self._query_router.classify(query)
+        result: SearchResult | None = None
+        if query_type is QueryType.TEMPORAL:
+            result = self._search_temporal(query, k, as_of, known_at)
+        elif query_type is QueryType.GLOBAL:
+            result = self._search_global(query, k)
+        fell_back = False
+        if result is None:  # factual and hybrid queries use hybrid retrieval directly
+            result = self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+            route = query_type.value
+        elif not (result.claims or result.communities):
+            fell_back = True
+            result = self._retriever.retrieve(query, k=k, as_of=as_of, known_at=known_at)
+            route = "hybrid"
+        else:
+            route = query_type.value
+        result.query_type = query_type
+        result.route = route
+        result.fell_back = fell_back
+        if self._synthesizer is not None:
+            synthesis = self._synthesizer.synthesize(query, result)
+            if synthesis is not None:
+                result.answer = synthesis.answer
+                result.cited_claim_ids = synthesis.cited_claim_ids
+        return result
+
+    def _search_temporal(
+        self, query: str, k: int, as_of: datetime | None, known_at: datetime | None
+    ) -> SearchResult:
+        """Claims of the entities the query names: as of its date, else their full history."""
+        when = as_of or _date_in(query)
+        claims: list[ClaimView] = []
+        for entity_id in self._retriever.named_entities(query):
+            if when is not None:
+                found = self._store.query_as_of(entity_id, when, known_at=known_at)
+            else:
+                found = [e.claim for e in self._store.query_timeline(entity_id)]
+                if known_at is not None:
+                    found = [c for c in found if c.tx_from <= known_at]
+            claims.extend(self._retriever.view_claim(c, known_at=known_at) for c in found)
+        claims.sort(key=lambda c: (c.valid_from, c.tx_from, c.version_id))
+        return SearchResult(claims=claims[:k])
+
+    def _search_global(self, query: str, k: int) -> SearchResult:
+        """The community summaries closest to the query."""
+        vec = [float(x) for x in self._embedder.embed([query])[0]]
+        hits = [h for h in self._store.search_communities(vec, k) if h.score > 0]
+        return SearchResult(
+            communities=[
+                CommunitySummary(
+                    community_id=h.community.community_id,
+                    summary=h.community.summary,
+                    score=h.score,
+                )
+                for h in hits
+            ]
+        )
 
     def current_state(self, subject: str, predicate: str | None = None) -> list[ClaimView]:
         """The claims that hold now for ``subject`` (a name or alias), optionally by predicate."""
@@ -314,8 +512,14 @@ class MemoryEngine:
             provenance=provenance,
         )
 
-    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> None:
-        """Resolve the keys of the claims written since the last resolution."""
+    def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
+        """Resolve the keys of the claims written since the last resolution.
+
+        Return the number of claims that were superseded. Nothing is resolved under
+        ``--disable-gardener``: both claims stay active (append-only).
+        """
+        if self.settings.ablation.disable_gardener:
+            return 0
         try:
             keys = self._store.list_unconsolidated_keys()
             if single_valued_only:
@@ -325,21 +529,40 @@ class MemoryEngine:
                     if self._predicates.cardinality(key.predicate) is Cardinality.SINGLE
                 ]
             if keys:
-                ContradictionResolver(
-                    self._store,
-                    self._predicates,
-                    review_margin=self.settings.gardener.review_margin,
-                ).resolve(keys)
+                return (
+                    ContradictionResolver(
+                        self._store,
+                        self._predicates,
+                        review_margin=self.settings.gardener.review_margin,
+                        overwrite_only=self.settings.ablation.overwrite_only,
+                    )
+                    .resolve(keys)
+                    .superseded
+                )
         except Exception:
             # The Gardener sweep picks the keys up again, as they stay unconsolidated.
             logger.exception("inline contradiction resolution failed")
+        return 0
 
     def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
         """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
 
         Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
         """
-        return run_jobs(JobContext(self._store, self.settings, self._predicates), jobs)
+        llm = self._router.client(TaskClass.GARDENER) if self._router is not None else None
+        ctx = JobContext(
+            self._store,
+            self.settings,
+            self._predicates,
+            clock=self._clock,
+            llm=llm,
+            embedder=self._embedder,
+        )
+        return run_jobs(ctx, jobs)
+
+    def gardener(self) -> Gardener:
+        """A Gardener thread for this engine's store; the caller starts and stops it."""
+        return Gardener(JobContext(self._store, self.settings, self._predicates), clock=self._clock)
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""
@@ -357,7 +580,11 @@ class MemoryEngine:
         return self._store.graph_stats()
 
     def close(self) -> None:
-        self._store.close()
+        try:
+            if self._router is not None:
+                self._router.close()
+        finally:
+            self._store.close()
 
     def __enter__(self) -> Self:
         return self
