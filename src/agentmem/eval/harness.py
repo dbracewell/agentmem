@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -139,7 +139,7 @@ def run_benchmark(
     errors = 0
     processed = 0
     ingest = _IngestStats()
-    capped = (item for index, item in enumerate(stream) if limit is None or index < limit)
+    capped: Iterable[BenchItem] = stream if limit is None else islice(stream, limit)
     with _open_private(results_dir / f"{benchmark}.jsonl") as file:
         for item, line in _answered(benchmark, capped, system, judge, ingest):
             processed += 1
