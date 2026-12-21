@@ -54,7 +54,7 @@ def test_complete_sends_a_chat_request():
 def test_complete_json_constrains_the_output_to_the_schema():
     seen, handler = recording(reply('{"a": 1}'))
 
-    assert client(handler).complete_json("hi", SCHEMA, max_tokens=7) == {"a": 1}
+    assert client(handler, max_tokens=5).complete_json("hi", SCHEMA, max_tokens=7) == {"a": 1}
     body = json.loads(seen[0].content)
     assert body["max_tokens"] == 7
     assert body["response_format"] == {
@@ -214,7 +214,7 @@ def test_scripted_llm_fails_loudly_when_the_script_runs_out(scripted_llm):
 
 def test_complete_applies_max_tokens_override_temperature_and_url_without_slash():
     seen, handler = recording(reply("ok"))
-    llm = client(handler, base_url="http://localhost:9000/v1", max_tokens=50, temperature=0.7)
+    llm = client(handler, base_url="http://localhost:9000/v1", max_tokens=10, temperature=0.7)
 
     assert llm.complete("hi", max_tokens=12) == "ok"
     assert str(seen[0].url) == "http://localhost:9000/v1/chat/completions"

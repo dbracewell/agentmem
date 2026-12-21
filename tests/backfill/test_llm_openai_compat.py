@@ -25,7 +25,7 @@ def test_complete_posts_a_chat_request_and_returns_the_text():
         seen.append(request)
         return _reply("hi")
 
-    with _client(handler, model="m1", api_key_env="KEY") as client:
+    with _client(handler, model="m1", api_key_env="KEY", max_tokens=5) as client:
         assert client.model_id == "m1"
         assert client.complete("hello", max_tokens=7) == "hi"
     request = seen[0]

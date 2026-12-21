@@ -5,18 +5,22 @@ fixed text, status codes and exception class names: request headers, server repl
 underlying exception messages can all carry the API key.
 """
 
+import copy
 import json
+import logging
 import os
 import re
 import time
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Any, NamedTuple, Self
 
 import httpx
 
 from agentmem.config import ModelSettings
-from agentmem.llm.base import LLMError, parse_json_object
+from agentmem.llm.base import LLMError, LLMReplyError, LLMTokenLimitError, extract_json_object
 from agentmem.netutil import is_loopback_host
+
+_log = logging.getLogger(__name__)
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -47,6 +51,9 @@ class OpenAICompatibleClient:
         self._timeout = float(settings.timeout_seconds)
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
+        self._extra_body = copy.deepcopy(settings.extra_body)
+        # The client reads one JSON reply, never a stream, whatever the config says.
+        self._extra_body.pop("stream", None)
         loopback = is_loopback_host(url.host)
         if key and url.scheme != "https" and not loopback:
             raise LLMError(
@@ -81,7 +88,15 @@ class OpenAICompatibleClient:
             "type": "json_schema",
             "json_schema": {"name": "response", "schema": dict(schema)},
         }
-        return parse_json_object(self._chat(prompt, max_tokens, response_format=response_format))
+        reply = self._request(prompt, max_tokens, response_format=response_format)
+        try:
+            return extract_json_object(reply.text)
+        except LLMReplyError:
+            if reply.finish_reason == "length":
+                raise LLMTokenLimitError(
+                    _limit_message(max(max_tokens or 0, self._max_tokens))
+                ) from None
+            raise
 
     def close(self) -> None:
         self._http.close()
@@ -93,10 +108,16 @@ class OpenAICompatibleClient:
         self.close()
 
     def _chat(self, prompt: str, max_tokens: int | None, **extra: Any) -> str:
+        return self._request(prompt, max_tokens, **extra).text
+
+    def _request(self, prompt: str, max_tokens: int | None, **extra: Any) -> "_Reply":
+        budget = max(max_tokens or 0, self._max_tokens)
         body = {
+            # extra_body first: the client's own keys below always win.
+            **self._extra_body,
             "model": self._model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": self._max_tokens if max_tokens is None else max_tokens,
+            "max_tokens": budget,
             "temperature": self._temperature,
             **extra,
         }
@@ -119,13 +140,10 @@ class OpenAICompatibleClient:
                 raise LLMError(f"the model request failed ({type(error).__name__})") from None
         if not 200 <= status < 300:
             raise LLMError(f"the model server returned HTTP {status}")
-        try:
-            content = json.loads(data)["choices"][0]["message"]["content"]
-        except (ValueError, LookupError, TypeError, RecursionError):
-            raise LLMError("the model server reply is not a chat completion") from None
-        if not isinstance(content, str):
-            raise LLMError("the model server reply has no text content")
-        return content
+        reply = _read_reply(data, budget)
+        if reply.finish_reason == "length":
+            _log.warning("the model reply was cut off at max_tokens (%d)", budget)
+        return reply
 
     def _post(self, body: dict[str, Any]) -> tuple[int, bytes]:
         """Send the request and read at most ``_MAX_RESPONSE_BYTES`` of the reply."""
@@ -161,6 +179,73 @@ class OpenAICompatibleClient:
 
 class _ResponseTooLarge(Exception):
     pass
+
+
+class _Reply(NamedTuple):
+    text: str
+    finish_reason: str | None
+
+
+_KNOWN_FINISH = frozenset({"stop", "length", "content_filter", "tool_calls", "function_call"})
+
+
+def _limit_message(max_tokens: int) -> str:
+    return (
+        f"the model hit max_tokens ({max_tokens}) before answering; "
+        "raise max_tokens for this model or turn thinking off (extra_body)"
+    )
+
+
+def _strip_think(text: str) -> str:
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<think>", pos)
+        if start == -1:
+            parts.append(text[pos:])
+            break
+        parts.append(text[pos:start])
+        end = text.find("</think>", start + len("<think>"))
+        if end == -1:
+            # Cut off inside a think block: all of the rest is thinking.
+            break
+        pos = end + len("</think>")
+    return "".join(parts).strip()
+
+
+def _read_reply(data: bytes, max_tokens: int | None = None) -> _Reply:
+    """Read the answer text and finish reason from a chat completion body (ADR-0009).
+
+    Error messages say which part is missing and never quote the body.
+    """
+    try:
+        parsed = json.loads(data)
+    except (ValueError, RecursionError):
+        raise LLMError("the model server reply is not JSON") from None
+    choices = parsed.get("choices") if isinstance(parsed, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise LLMError("the model server reply has no choices")
+    choice = choices[0]
+    message = choice.get("message") if isinstance(choice, dict) else None
+    if not isinstance(message, dict):
+        raise LLMError("the model server reply's first choice has no message")
+    raw_finish = choice.get("finish_reason")
+    finish = None
+    if isinstance(raw_finish, str):
+        finish = raw_finish if raw_finish in _KNOWN_FINISH else "other"
+    content = message.get("content")
+    text = _strip_think(content) if isinstance(content, str) else ""
+    if not text and finish != "length":
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str):
+            text = reasoning.strip()
+    if not text:
+        if finish == "length":
+            raise LLMTokenLimitError(_limit_message(max_tokens or 0))
+        raise LLMError(
+            f"the model server reply message has no text content (finish_reason={finish})"
+        )
+    return _Reply(text, finish)
 
 
 def _endpoint(base_url: str) -> httpx.URL:
