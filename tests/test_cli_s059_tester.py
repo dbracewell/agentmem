@@ -151,3 +151,88 @@ def test_base_url_with_a_query_string_exits_two_and_does_not_leak_it(project, ca
     error = capsys.readouterr().err
     assert error
     assert "abc123" not in error
+
+
+@pytest.mark.parametrize("mode", ["tiered", "frontier-only"])
+def test_non_loopback_frontier_without_a_key_exits_two(project, capsys, mode):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.frontier]\nbase_url = "https://frontier.example.test/v1"\nmodel = "big"\n'
+    )
+    (project / "a.md").write_text("x")
+    assert main(["--config", "agentmem.toml", "--tiering-mode", mode, "ingest", "a.md"]) == 2
+    error = capsys.readouterr().err
+    assert "models.frontier" in error
+    assert "API key" in error
+    assert "frontier.example.test" not in error
+
+
+def test_non_loopback_extraction_with_whitespace_only_api_key_exits_two(project, capsys):
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.extraction]\nbase_url = "https://models.example.test/v1"\napi_key = "   "\n'
+    )
+    (project / "a.md").write_text("x")
+    assert main(["--config", "agentmem.toml", "ingest", "a.md"]) == 2
+    error = capsys.readouterr().err
+    assert "models.extraction" in error
+    assert "API key" in error
+    assert "models.example.test" not in error
+
+
+def test_tiered_mode_ignores_keyless_remote_synthesis_model(project, monkeypatch):
+    text = "Alice lives in Paris."
+    _extracting_llm(monkeypatch, text)
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.extraction]\nbase_url = "http://localhost:9/v1"\nmodel = "m-x"\n'
+        '[models.synthesis]\nbase_url = "https://unused.example.test/v1"\nmodel = "s"\n'
+        '[models.frontier]\nbase_url = "http://localhost:9/v1"\nmodel = "big"\n'
+    )
+    (project / "a.md").write_text(text)
+    assert main(["--config", "agentmem.toml", "--tiering-mode", "tiered", "ingest", "a.md"]) == 0
+
+
+def test_frontier_only_uses_frontier_model_and_ignores_keyless_remote_small_models(
+    project, monkeypatch
+):
+    from agentmem.llm import routing
+    from agentmem.llm.fake import ScriptedLLM
+
+    text = "Alice lives in Paris."
+    llm = ScriptedLLM(model_id="big")
+    llm.queue(
+        {
+            "claims": [
+                {
+                    "subject": "Alice",
+                    "subject_type": "person",
+                    "predicate": "lives_in",
+                    "object": "Paris",
+                    "object_type": "place",
+                    "temporal_anchor": None,
+                    "confidence": 0.9,
+                    "quote": text,
+                }
+            ]
+        }
+    )
+    built = []
+
+    def factory(model, **_):
+        built.append(model)
+        return llm
+
+    monkeypatch.setattr(routing, "OpenAICompatibleClient", factory)
+    (project / "agentmem.toml").write_text(
+        '[embedding]\nprovider = "hashing"\n'
+        '[models.extraction]\nbase_url = "https://unused.example.test/v1"\nmodel = "unused"\n'
+        '[models.frontier]\nbase_url = "http://localhost:9/v1"\nmodel = "big"\n'
+    )
+    (project / "a.md").write_text(text)
+    assert (
+        main(["--config", "agentmem.toml", "--tiering-mode", "frontier-only", "ingest", "a.md"])
+        == 0
+    )
+    assert [m.model for m in built] == ["big"]
+    assert llm.calls
