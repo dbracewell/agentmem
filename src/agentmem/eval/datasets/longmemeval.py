@@ -118,6 +118,8 @@ def _item(path: Path, index: int, record: dict) -> BenchItem:
             # "_abs" questions have no answer in the history, so no update to get right.
             tests_update=kind == "knowledge-update" and not item_id.endswith("_abs"),
         )
+    except DatasetError:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise DatasetError(f"{path}: record {index} is malformed: {describe(error)}") from error
 
