@@ -152,6 +152,27 @@ class DuckDBStore:
         except OSError:
             pass  # best effort; the file may have been checkpointed away
 
+    def _tighten_spill(self) -> None:
+        """Backstop: DuckDB creates `<db>.tmp/` spill files lazily, under the process umask."""
+        if os.name != "posix" or self._database == MEMORY:
+            return
+        scratch = Path(f"{self._database}.tmp")
+        try:
+            if scratch.is_symlink() or not scratch.is_dir():
+                return
+            scratch.chmod(0o700)
+            for root, directories, files in os.walk(scratch, followlinks=False):
+                for name in directories:
+                    child = Path(root, name)
+                    if not child.is_symlink():
+                        child.chmod(0o700)
+                for name in files:
+                    child = Path(root, name)
+                    if not child.is_symlink():
+                        child.chmod(0o600)
+        except OSError:
+            pass  # best effort; spill files come and go
+
     def close(self) -> None:
         with self._write_lock, self._cursor_lock:
             self._closed = True
@@ -197,6 +218,7 @@ class DuckDBStore:
                 yield cursor
                 cursor.commit()
                 self._tighten_wal()
+                self._tighten_spill()
             except BaseException as error:
                 cursor.rollback()
                 if isinstance(error, duckdb.Error):
