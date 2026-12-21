@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from agentmem.config import Settings
+from agentmem.config import Settings, load_settings
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
 from agentmem.models import Claim, ClaimStatus, Entity, GraphStats
@@ -221,3 +221,142 @@ def test_stats_counts_entities_merged_claims_and_versions(engine, tmp_path, fixe
         claim_versions=3,
         communities=0,
     )
+
+
+def _engine_for(settings, fixed_clock, hashing_embedder):
+    return MemoryEngine.open(settings, clock=fixed_clock, embedder=hashing_embedder)
+
+
+def test_loaded_custom_config_in_ingested_directory_is_skipped(
+    tmp_path, fixed_clock, hashing_embedder
+):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    config = notes / "custom.toml"
+    config.write_text('db_path = ":memory:"\n')
+    (notes / "note.md").write_text("Alice lives in Paris.")
+    (notes / "other.md").write_text("Bob lives in Rome.")
+    settings = load_settings(config)
+    assert settings.config_path == config.resolve()
+    assert "config_path" not in settings.model_dump()
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        report = engine.ingest_path(notes)
+        assert report.files_ingested == 2  # ordinary files next to the config still count
+        assert engine.stats().documents == 2
+
+
+def test_ingest_path_in_cache_dir_is_skipped(tmp_path, fixed_clock, hashing_embedder):
+    cache = tmp_path / "cache"
+    (cache / "model").mkdir(parents=True)
+    (cache / "model" / "README.md").write_text("cached readme")
+    settings = Settings(db_path=":memory:", embedding={"cache_dir": cache})
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        for target in (cache, cache / "model", cache / "model" / "README.md"):
+            report = engine.ingest_path(target)
+            assert report.files_ingested == 0
+            assert report.files_skipped == 1
+        assert engine.stats().documents == 0
+
+
+def test_source_inside_cache_dir_is_rejected(tmp_path):
+    cache = tmp_path / "cache"
+    (cache / "src").mkdir(parents=True)
+    with pytest.raises(ValueError, match="inside embedding.cache_dir"):
+        Settings(
+            db_path=":memory:",
+            embedding={"cache_dir": cache},
+            sources=[{"path": cache / "src"}],
+        )
+
+
+def test_loaded_custom_config_file_ingested_directly_is_skipped(
+    tmp_path, fixed_clock, hashing_embedder
+):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    config = notes / "custom.toml"
+    config.write_text('db_path = ":memory:"\n')
+    settings = load_settings(config)
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        report = engine.ingest_path(config)
+        assert report.files_ingested == 0
+        assert report.files_skipped == 1
+        assert engine.stats().documents == 0
+
+
+def test_walk_skips_nested_cache_dir_and_keeps_prefix_sibling(
+    tmp_path, fixed_clock, hashing_embedder
+):
+    root = tmp_path / "work"
+    cache = root / "models" / "cache"
+    sibling = root / "models" / "cache-notes"
+    cache.mkdir(parents=True)
+    sibling.mkdir(parents=True)
+    (cache / "README.md").write_text("cached model readme")
+    (sibling / "keep.md").write_text("ordinary note in prefix sibling")
+    (root / "models" / "top.md").write_text("ordinary note beside cache")
+    settings = Settings(db_path=":memory:", embedding={"cache_dir": cache})
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        report = engine.ingest_path(root)
+        assert report.files_ingested == 2
+        assert sorted(engine.document_paths()) == sorted(
+            [str(sibling / "keep.md"), str(root / "models" / "top.md")]
+        )
+
+
+def test_ingest_path_symlink_into_cache_dir_is_skipped(tmp_path, fixed_clock, hashing_embedder):
+    cache = tmp_path / "cache"
+    (cache / "model").mkdir(parents=True)
+    cached = cache / "model" / "README.md"
+    cached.write_text("cached readme")
+    link_dir = tmp_path / "link_to_cache"
+    link_dir.symlink_to(cache)
+    link_file = tmp_path / "link_to_cached.md"
+    link_file.symlink_to(cached)
+    settings = Settings(db_path=":memory:", embedding={"cache_dir": cache})
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        for target in (link_dir, link_file):
+            report = engine.ingest_path(target)
+            assert report.files_ingested == 0
+            assert report.files_skipped == 1
+        assert engine.stats().documents == 0
+
+
+def test_ingest_path_in_cache_dir_does_not_load_embedder(tmp_path, monkeypatch):
+    def unavailable(settings):
+        raise EmbedderError("should not be loaded")
+
+    monkeypatch.setattr("agentmem.engine.create_embedder", unavailable)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cached = cache / "README.md"
+    cached.write_text("cached readme")
+    settings = Settings(db_path=tmp_path / "db.duckdb", embedding={"cache_dir": cache})
+
+    with MemoryEngine.open(settings) as engine:
+        for target in (cache, cached):
+            report = engine.ingest_path(target)
+            assert report.files_ingested == 0
+            assert report.files_skipped == 1
+
+
+def test_watcher_reconcile_skips_loaded_custom_config(tmp_path, fixed_clock, hashing_embedder):
+    from agentmem.ingest.watcher import SourceWatcher
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    config = notes / "custom.toml"
+    config.write_text(f'db_path = ":memory:"\n[[sources]]\npath = "{notes.as_posix()}"\n')
+    note = notes / "note.md"
+    note.write_text("Alice lives in Paris.")
+    settings = load_settings(config)
+
+    with _engine_for(settings, fixed_clock, hashing_embedder) as engine:
+        report = SourceWatcher(engine, settings.sources).reconcile()
+        assert report.files_ingested == 1
+        assert report.files_skipped == 1
+        assert engine.document_paths() == [str(note)]

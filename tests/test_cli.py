@@ -486,3 +486,24 @@ def test_tiered_mode_without_a_frontier_model_exits_two(project, capsys):
     (project / "a.md").write_text("x")
     assert main(["--tiering-mode", "tiered", "ingest", "a.md"]) == 2
     assert "large model" in capsys.readouterr().err
+
+
+def test_ingest_skips_custom_config_inside_ingested_directory(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTMEM_"):
+            monkeypatch.delenv(name)
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    cfg = notes / "custom.toml"
+    cfg.write_text('[embedding]\nprovider = "hashing"\n')
+    note = notes / "note.md"
+    note.write_text("Alice lives in Paris.")
+    db = tmp_path / "db.duckdb"
+
+    assert main(["--config", str(cfg), "--db", str(db), "ingest", str(notes)]) == 0
+    out = capsys.readouterr().out
+    assert "1 ingested, 0 unchanged" in out
+    with DuckDBStore(db) as store:
+        assert [doc.path for doc in store.list_current_documents()] == [str(note)]

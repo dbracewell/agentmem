@@ -198,6 +198,12 @@ class MemoryEngine:
                 continue
         if not os.path.exists(target):
             raise FileNotFoundError(f"no such file or directory: {target}")
+        config_path = self.settings.config_path
+        if config_path is not None:
+            skipped.add(os.path.realpath(config_path))
+        if self._in_cache(target):
+            logger.info("skipping %r: it is in the model cache", target)
+            return IngestReport(files_skipped=1)
         if isinstance(self._embedder, _LazyEmbedder):
             self._embedder.load()  # fail once here, not once per file
         try:
@@ -206,11 +212,19 @@ class MemoryEngine:
             if self._router is not None:
                 self._resolve_contradictions()
 
+    def _in_cache(self, target: str) -> bool:
+        """Whether ``target`` is the model cache directory or inside it."""
+        cache = self.settings.embedding.cache_dir.resolve()
+        real = Path(os.path.realpath(target))
+        return real == cache or cache in real.parents
+
     def _ingest_target(
         self, target: str, follow_symlinks: bool = True, skipped: set[str] | None = None
     ) -> IngestReport:
         skipped = skipped or set()
         if not os.path.isdir(target):
+            if skipped and os.path.realpath(target) in skipped:
+                return IngestReport(files_skipped=1)
             return self._pipeline.ingest_file(target, follow_symlinks=follow_symlinks)
 
         report = IngestReport()

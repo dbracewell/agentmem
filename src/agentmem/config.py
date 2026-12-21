@@ -32,6 +32,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     SecretStr,
     ValidationError,
     field_validator,
@@ -244,6 +245,19 @@ class Settings(Section):
     ablation: AblationSettings = Field(default_factory=AblationSettings)
     eval: EvalSettings = Field(default_factory=EvalSettings)
 
+    _config_path: Path | None = PrivateAttr(default=None)
+
+    @property
+    def config_path(self) -> Path | None:
+        """The resolved path of the config file that was loaded, if any (not serialised)."""
+        return self._config_path
+
+    def __eq__(self, other: object) -> bool:
+        # Where the settings were loaded from is not part of their value.
+        if not isinstance(other, Settings):
+            return NotImplemented
+        return self.model_dump() == other.model_dump()
+
     @model_validator(mode="after")
     def _cache_outside_sources(self) -> Self:
         cache = self.embedding.cache_dir.resolve()
@@ -252,6 +266,10 @@ class Settings(Section):
             if cache == root or root in cache.parents:
                 raise ValueError(
                     f"embedding.cache_dir must not be inside the ingested source {source.path}"
+                )
+            if root == cache or cache in root.parents:
+                raise ValueError(
+                    f"source {source.path} must not be inside embedding.cache_dir {cache}"
                 )
         return self
 
@@ -381,6 +399,9 @@ def load_settings(
         raise ConfigError("invalid configuration:\n" + "\n".join(problems)) from None
     if path is None:
         _check_implicit_file(file_data, above, settings)
+    loaded = expand_user(Path(DEFAULT_CONFIG_FILE if path is None else path))
+    if path is not None or loaded.exists():
+        settings._config_path = loaded.resolve()
     return settings
 
 
