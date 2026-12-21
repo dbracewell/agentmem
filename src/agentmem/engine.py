@@ -47,10 +47,8 @@ from agentmem.models import (
     GraphStats,
     IngestError,
     IngestReport,
-    LinkKind,
     MergeRecord,
     ObservationResult,
-    ProvenanceView,
     QueryType,
     SearchResult,
     Source,
@@ -60,6 +58,7 @@ from agentmem.models import (
 from agentmem.query.retrieval import HybridRetriever
 from agentmem.query.router import MAX_QUERY_CHARS, QueryRouter
 from agentmem.query.synthesis import AnswerSynthesizer
+from agentmem.query.views import build_claim_view
 from agentmem.store.duckdb_store import DuckDBStore
 
 logger = logging.getLogger(__name__)
@@ -486,45 +485,7 @@ class MemoryEngine:
         )
 
     def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
-        if links is None:
-            links = [
-                link
-                for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
-                if link.from_claim_id == claim.claim_id and self._link_holds(claim, link)
-            ]
-        if claim.object_entity_id is not None:
-            obj = self._entity_name(claim.object_entity_id)
-        else:
-            obj = claim.object_literal or claim.object_norm
-        provenance = []
-        for record in self._store.get_provenance(claim.claim_id, live_only=True):
-            document = self._store.get_document(record.doc_id)
-            provenance.append(
-                ProvenanceView(
-                    path=document.path if document else "",
-                    chunk_id=record.chunk_id,
-                    quote=record.quote,
-                )
-            )
-        return ClaimView(
-            claim_id=claim.claim_id,
-            version_id=claim.version_id,
-            subject_id=claim.subject_id,
-            subject=self._entity_name(claim.subject_id),
-            predicate=claim.predicate,
-            object_entity_id=claim.object_entity_id,
-            object=obj,
-            valid_from=claim.valid_from,
-            valid_from_precision=claim.valid_from_precision,
-            valid_to=claim.valid_to,
-            tx_from=claim.tx_from,
-            tx_to=claim.tx_to,
-            status=claim.status,
-            confidence=claim.confidence,
-            needs_review=claim.needs_review,
-            superseded_by=links[0].to_claim_id if links else None,
-            provenance=provenance,
-        )
+        return build_claim_view(self._store, claim, links=links, link_holds=self._link_holds)
 
     def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
         """Resolve the keys of the claims written since the last resolution.

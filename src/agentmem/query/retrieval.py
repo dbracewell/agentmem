@@ -23,14 +23,13 @@ from agentmem.models import (
     Claim,
     ClaimView,
     EntityView,
-    LinkKind,
     Provenance,
-    ProvenanceView,
     QueryType,
     SearchResult,
     Snippet,
 )
 from agentmem.names import normalize_name
+from agentmem.query.views import build_claim_view
 from agentmem.store.base import ChunkHit, Store
 
 RRF_K = 60
@@ -218,46 +217,5 @@ class HybridRetriever:
             score=score,
         )
 
-    def _entity_name(self, entity_id: str) -> str:
-        entity = self._store.get_canonical_entity(entity_id)
-        return entity.name if entity else entity_id
-
     def _claim_view(self, claim: Claim, score: float, known_at: datetime | None) -> ClaimView:
-        if claim.object_entity_id is not None:
-            obj = self._entity_name(claim.object_entity_id)
-        else:
-            obj = claim.object_literal or claim.object_norm
-        successors = [
-            link.to_claim_id
-            for link in self._store.get_claim_links(claim.claim_id, kind=LinkKind.SUPERSEDED_BY)
-            if link.from_claim_id == claim.claim_id
-            and (known_at is None or link.tx_from <= known_at)
-        ]
-        provenance: list[ProvenanceView] = []
-        for p in self._provenance(claim.claim_id, known_at):
-            document = self._store.get_document(p.doc_id)
-            provenance.append(
-                ProvenanceView(
-                    path=document.path if document else "", chunk_id=p.chunk_id, quote=p.quote
-                )
-            )
-        return ClaimView(
-            claim_id=claim.claim_id,
-            version_id=claim.version_id,
-            subject_id=claim.subject_id,
-            subject=self._entity_name(claim.subject_id),
-            predicate=claim.predicate,
-            object_entity_id=claim.object_entity_id,
-            object=obj,
-            valid_from=claim.valid_from,
-            valid_from_precision=claim.valid_from_precision,
-            valid_to=claim.valid_to,
-            tx_from=claim.tx_from,
-            tx_to=claim.tx_to,
-            status=claim.status,
-            confidence=claim.confidence,
-            needs_review=claim.needs_review,
-            superseded_by=successors[0] if successors else None,
-            provenance=provenance,
-            score=score,
-        )
+        return build_claim_view(self._store, claim, score=score, known_at=known_at)
