@@ -163,6 +163,60 @@ def test_declared_oversize_content_length_is_rejected_without_reading_body(monke
     assert KEY not in text_of(caught.value)
 
 
+def test_slow_trickle_exceeding_total_timeout_raises(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    now = [100.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    produced = []
+
+    def body():
+        for _ in range(100):
+            produced.append(1)
+            now[0] += 3  # each chunk arrives within the per-read timeout
+            yield b" "
+
+    llm = make(lambda r: httpx.Response(200, content=body()), timeout_seconds=10, api_key=KEY)
+    with pytest.raises(LLMError, match="timed out") as caught:
+        llm.complete("hi")
+    assert len(produced) < 10
+    assert KEY not in text_of(caught.value)
+
+
+def test_fast_stream_within_total_timeout_succeeds(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(openai_compat, "_monotonic", lambda: now[0])
+    payload = json.dumps(OK).encode()
+
+    def body():
+        for i in range(0, len(payload), 10):
+            now[0] += 0.1
+            yield payload[i : i + 10]
+
+    llm = make(lambda r: httpx.Response(200, content=body()), timeout_seconds=10)
+    assert llm.complete("hi") == "hello"
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br", "GZIP", "identity, gzip"])
+def test_content_encoding_other_than_identity_is_refused_without_decoding(encoding):
+    produced = []
+
+    def body():
+        produced.append(1)
+        yield zlib.compress(b"x")
+
+    llm = make(
+        lambda r: httpx.Response(200, headers={"content-encoding": encoding}, content=body())
+    )
+    with pytest.raises(LLMError, match="content encoding"):
+        llm.complete("hi")
+    assert produced == []
+
+
+def test_identity_content_encoding_is_accepted():
+    llm = make(lambda r: httpx.Response(200, headers={"content-encoding": "identity"}, json=OK))
+    assert llm.complete("hi") == "hello"
+
+
 def test_compressed_response_expanding_over_cap_raises_without_reading_it_all(monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(openai_compat, "_MAX_RESPONSE_BYTES", 1000)
@@ -192,9 +246,9 @@ def test_compressed_response_expanding_over_cap_raises_without_reading_it_all(mo
         ),
         api_key=KEY,
     )
-    with pytest.raises(LLMError, match="size limit") as caught:
+    with pytest.raises(LLMError, match="content encoding") as caught:
         llm.complete("hi")
-    assert len(produced) < len(parts) // 2
+    assert produced == []
     assert KEY not in text_of(caught.value)
     assert KEY not in caplog.text
 
