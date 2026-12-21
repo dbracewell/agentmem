@@ -38,6 +38,7 @@ class AgentMemSystem:
         self._router = router
         self._top_k = top_k
         self._engine: MemoryEngine | None = None
+        self._router_closed = False
 
     def reset(self) -> None:
         if self._engine is not None:
@@ -47,9 +48,15 @@ class AgentMemSystem:
         )
 
     def close(self) -> None:
-        if self._engine is not None:
-            self._engine.close()
-            self._engine = None
+        """Close the last engine, then the router once. The router is shared by every engine."""
+        engine, self._engine = self._engine, None
+        try:
+            if engine is not None:
+                engine.close()
+        finally:
+            if not self._router_closed:
+                self._router_closed = True
+                self._router.close()
 
     def ingest(self, items: Sequence[BenchInput]) -> None:
         engine = self._open()

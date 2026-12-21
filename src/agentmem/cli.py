@@ -301,6 +301,8 @@ def _eval(args: argparse.Namespace) -> int:
         )
     data = Path(args.data) if args.data else None
     out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    system: object | None = None
+    judge: object | None = None
     try:
         items = harness.load_items(args.benchmark, data, args.limit)
         system = harness.create_system(settings)
@@ -315,12 +317,26 @@ def _eval(args: argparse.Namespace) -> int:
     except (harness.EvalError, LLMError) as error:
         _error(str(error))
         return 1
+    finally:
+        _close_quietly(system)
+        _close_quietly(judge)
     summary = result.summary
     print(
         f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed; "
         f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
     )
     return 0
+
+
+def _close_quietly(resource: object | None) -> None:
+    """Call ``close()`` if the object has one; a failure to close is logged, not raised."""
+    close = getattr(resource, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:
+        logger.exception("closing %s failed", type(resource).__name__)
 
 
 def _garden(args: argparse.Namespace) -> int:
@@ -446,7 +462,7 @@ def _open_engine(settings: Settings) -> MemoryEngine:
         raise _UsageError(str(error)) from None
     try:
         synthesis = router.client(TaskClass.SYNTHESIS) if router is not None else None
-        return MemoryEngine.open(settings, router=router, synthesis_llm=synthesis)
+        return MemoryEngine.open(settings, router=router, synthesis_llm=synthesis, own_router=True)
     except BaseException:
         if router is not None:
             router.close()
