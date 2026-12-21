@@ -66,6 +66,9 @@ logger = logging.getLogger(__name__)
 MAX_SEARCH_K = 100
 """The most results ``search`` returns per kind, whatever ``k`` is asked."""
 
+MAX_SOURCE_CHARS = 200
+"""The longest ``source`` string an observation stores."""
+
 _DATE_IN_QUERY = re.compile(
     r"\b(?:\d{4}-\d{2}(?:-\d{2})?|(?:[A-Za-z]{3,9}\.? )?(?:\d{1,2}(?:st|nd|rd|th)?,? )?\d{4})\b"
 )
@@ -315,7 +318,8 @@ class MemoryEngine:
         limit = self.settings.max_observation_chars
         if len(text) > limit:
             raise ValueError(f"text is longer than {limit} characters")
-        if not source.strip():
+        source = source.strip()[:MAX_SOURCE_CHARS]
+        if not source:
             raise ValueError("source must not be empty")
         if observed_at is not None and observed_at.tzinfo is None:
             raise ValueError("observed_at must be timezone-aware")
