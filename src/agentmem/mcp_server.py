@@ -260,11 +260,18 @@ def build_server(
 
 def main() -> None:
     """Open the engine from the configuration and serve MCP on stdio."""
-    from agentmem.cli import _open_engine
-    from agentmem.config import load_settings
+    import sys
+
+    from agentmem.cli import _open_engine, _UsageError
+    from agentmem.config import ConfigError, load_settings
 
     configure_logging()
-    engine = _open_engine(load_settings())
+    try:
+        engine = _open_engine(load_settings())
+    except (ConfigError, _UsageError) as error:
+        message = " ".join(str(error).split())
+        print(f"agentmem: error: {message}", file=sys.stderr)
+        raise SystemExit(2) from None
     try:
         server = build_server(engine, max_observation_chars=engine.settings.max_observation_chars)
         server.run("stdio")
