@@ -519,13 +519,9 @@ class MemoryEngine:
             logger.exception("inline contradiction resolution failed")
         return 0
 
-    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
-        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
-
-        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
-        """
+    def _job_context(self) -> JobContext:
         llm = self._router.client(TaskClass.GARDENER) if self._router is not None else None
-        ctx = JobContext(
+        return JobContext(
             self._store,
             self.settings,
             self._predicates,
@@ -533,11 +529,17 @@ class MemoryEngine:
             llm=llm,
             embedder=self._embedder,
         )
-        return run_jobs(ctx, jobs)
+
+    def run_gardener_once(self, jobs: Sequence[str] | None = None) -> GardenerReport:
+        """Run the named Gardener jobs (all by default) once; one ``gardener_runs`` row each.
+
+        Raise ``ValueError`` for an unknown job name. Nothing runs under ``--disable-gardener``.
+        """
+        return run_jobs(self._job_context(), jobs)
 
     def gardener(self) -> Gardener:
         """A Gardener thread for this engine's store; the caller starts and stops it."""
-        return Gardener(JobContext(self._store, self.settings, self._predicates), clock=self._clock)
+        return Gardener(self._job_context(), clock=self._clock)
 
     def list_merges(self) -> list[MergeRecord]:
         """The merge audit log, newest first, undone merges included."""
