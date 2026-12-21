@@ -6,6 +6,7 @@ import pytest
 
 from agentmem.config import Settings
 from agentmem.engine import MemoryEngine
+from agentmem.gardener.scheduler import Gardener
 
 
 @pytest.fixture
@@ -72,3 +73,68 @@ def test_idle_trigger_fires_after_activity_then_idle(idle_engine, fixed_clock):
     assert gardener.tick() is None
     fixed_clock.advance(timedelta(seconds=5))
     assert gardener.tick() is not None
+
+
+def test_engine_gardener_wires_notify_activity_for_all_three_ops(
+    idle_engine, monkeypatch, tmp_path
+):
+    calls = []
+    original = Gardener.notify_activity
+
+    def spy(self):
+        calls.append(self)
+        original(self)
+
+    monkeypatch.setattr(Gardener, "notify_activity", spy)
+    gardener = idle_engine.gardener()
+
+    note = tmp_path / "a.md"
+    note.write_text("Ada works at Acme.")
+    idle_engine.ingest_path(tmp_path)
+    assert calls == [gardener]
+
+    idle_engine.add_observation("Bob likes tea.")
+    assert calls == [gardener, gardener]
+
+    idle_engine.search("tea")
+    assert calls == [gardener, gardener, gardener]
+
+
+def test_without_gardener_ingest_and_other_ops_behave_normally(idle_engine, tmp_path):
+    note = tmp_path / "a.md"
+    note.write_text("Ada works at Acme.")
+    report = idle_engine.ingest_path(tmp_path)
+    assert report.files_ingested == 1
+    obs = idle_engine.add_observation("Bob likes tea.")
+    assert obs.observation_id
+    res = idle_engine.search("tea")
+    assert res.snippets
+
+
+def test_ingest_missing_path_does_not_notify(idle_engine, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(Gardener, "notify_activity", lambda self: calls.append(1))
+    idle_engine.gardener()
+    with pytest.raises(FileNotFoundError):
+        idle_engine.ingest_path(tmp_path / "missing.md")
+    assert calls == []
+
+
+@pytest.mark.parametrize("op", ["ingest", "observe"])
+def test_idle_trigger_fires_after_ingest_or_observe_then_idle(
+    idle_engine, fixed_clock, tmp_path, op
+):
+    gardener = idle_engine.gardener()
+    assert gardener.tick() is None
+    fixed_clock.advance(timedelta(seconds=1))
+    if op == "ingest":
+        (tmp_path / "note.md").write_text("Ada works at Acme.")
+        idle_engine.ingest_path(tmp_path)
+    else:
+        idle_engine.add_observation("Bob likes tea.")
+    fixed_clock.advance(timedelta(seconds=9))
+    assert gardener.tick() is None
+    fixed_clock.advance(timedelta(seconds=1))
+    assert gardener.tick() is not None
+    fixed_clock.advance(timedelta(seconds=20))
+    assert gardener.tick() is None
