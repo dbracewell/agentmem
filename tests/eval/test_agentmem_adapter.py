@@ -201,8 +201,8 @@ def test_eval_fake_runs_offline_with_the_agentmem_system(
     monkeypatch.setattr(harness, "create_embedder", lambda settings: hashing_embedder)
     monkeypatch.setattr(harness.ModelRouter, "from_settings", lambda settings: router)
     monkeypatch.setattr(harness, "create_judge", lambda settings: FakeJudge())
-    # Per item: extraction, then synthesis.
-    llm.queue(paris(), "Paris", paris(), "Paris")
+    # Per item: extraction, a community summary (Gardener), then synthesis.
+    llm.queue(paris(), "A summary.", "Paris", paris(), "A summary.", "Paris")
     config = tmp_path / "cfg.toml"
     config.write_text('[embedding]\nprovider = "hashing"\ndim = 64\n')
     out = tmp_path / "out"
