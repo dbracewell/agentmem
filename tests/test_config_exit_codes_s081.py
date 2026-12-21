@@ -4,6 +4,8 @@ import pytest
 
 from agentmem import mcp_server
 from agentmem.cli import main
+from agentmem.config import ConfigError
+from agentmem.store.base import StoreError
 
 BAD_MODELS = '[models.extraction]\nmodel = "m"\nbase_url = "http://user:hunter2@localhost:1/v1"\n'
 
@@ -19,7 +21,6 @@ def test_eval_invalid_config_exits_2(tmp_path, capsys):
 
 
 def test_mcp_main_invalid_config_exits_2(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AGENTMEM_CONFIG", str(tmp_path / "x.toml"))
     monkeypatch.setenv("AGENTMEM_MODELS__EXTRACTION__MODEL", "m")
     monkeypatch.setenv(
         "AGENTMEM_MODELS__EXTRACTION__BASE_URL", "http://user:hunter2@localhost:1/v1"
@@ -31,4 +32,21 @@ def test_mcp_main_invalid_config_exits_2(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "hunter2" not in err
     assert "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(ConfigError("bad \x1b[31m path\n\u202e x"), 2), (StoreError("db \x1b[2J locked"), 1)],
+)
+def test_mcp_main_sanitizes_control_characters(monkeypatch, capsys, error, code):
+    def boom(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("agentmem.config.load_settings", boom)
+    with pytest.raises(SystemExit) as exit_info:
+        mcp_server.main()
+    assert exit_info.value.code == code
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
     assert len(err.strip().splitlines()) == 1
