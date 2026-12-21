@@ -363,6 +363,9 @@ class IngestPipeline:
         self, document: Document, chunks: Sequence[Chunk | str], report: IngestReport
     ) -> None:
         """Run the step on each chunk (or chunk id); the ones that fail stay pending."""
+        if self._extract is no_extraction:
+            # No model: the chunks stay pending so a later run with a model extracts them.
+            return
         remaining = [item if isinstance(item, str) else item.chunk_id for item in chunks]
         for item in chunks:
             chunk = self._store.get_chunk(item) if isinstance(item, str) else item
