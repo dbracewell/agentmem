@@ -175,6 +175,65 @@ def test_every_checkout_disables_persisted_credentials() -> None:
             )
 
 
+@pytest.mark.parametrize(
+    "job_yaml",
+    [
+        """
+        steps:
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        """,
+        """
+        steps:
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            env:
+              persist-credentials: false
+        """,
+        """
+        steps:
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+          - run: |
+              persist-credentials: false
+        """,
+        """
+        steps:
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            with:
+              persist-credentials: "false"
+        """,
+        """
+        steps:
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+            with:
+              persist-credentials: false
+          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        """,
+        """
+        steps:
+          - run: echo "no checkout"
+        """,
+    ],
+    ids=[
+        "missing-with",
+        "env-only",
+        "run-only",
+        "string-false",
+        "second-checkout-missing",
+        "no-checkout",
+    ],
+)
+def test_checkout_check_rejects_invalid_workflows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job_yaml: str
+) -> None:
+    fake = tmp_path / "ci.yml"
+    fake.write_text(
+        "jobs:\n  build:\n" + textwrap.indent(textwrap.dedent(job_yaml), "    "),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "WORKFLOW", fake)
+    with pytest.raises(AssertionError):
+        test_every_checkout_disables_persisted_credentials()
+
+
 def test_every_job_has_timeout_and_ci_ok_has_no_permissions() -> None:
     jobs = _job_blocks(WORKFLOW.read_text(encoding="utf-8"))
     for name, body in jobs.items():
