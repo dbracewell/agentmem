@@ -349,3 +349,31 @@ def test_main_configures_logging_runs_stdio_and_closes_engine(monkeypatch) -> No
         mcp_server.main()
 
     assert events == ["log", ("build", 1234), ("run", "stdio"), "close"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("add_observation", {"text": "x", "observed_at": "0001-01-01T00:00:00+14:00"}),
+        ("search_memory", {"query": "x", "as_of": "0001-01-01T00:00:00+14:00"}),
+        ("add_observation", {"text": "bad \ud800 text"}),
+        ("search_memory", {"query": "bad \udfff"}),
+        ("inspect_timeline", {"subject": "a\ud800"}),
+    ],
+)
+def test_extreme_dates_and_lone_surrogates_are_invalid_input(stub, tool, args) -> None:
+    server = build_server(stub)
+    with pytest.raises(ToolError, match="invalid input"):
+        call(server, tool, args)
+    assert stub.calls == []
+
+
+@pytest.mark.parametrize(
+    "model", [mcp_server.SearchInput, mcp_server.ObservationInput, mcp_server.TimelineInput]
+)
+def test_every_str_field_on_input_models_has_a_length_cap(model) -> None:
+    for name, info in model.model_fields.items():
+        if "str" not in str(info.annotation):
+            continue
+        caps = [m.max_length for m in info.metadata if hasattr(m, "max_length")]
+        assert caps and caps[0], f"{model.__name__}.{name} has no max_length"

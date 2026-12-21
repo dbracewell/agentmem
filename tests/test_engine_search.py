@@ -122,6 +122,18 @@ def test_search_as_of(engine, llm):
     assert [c.object for c in late.claims] == ["Paris"]
 
 
+def test_search_clamps_k_to_the_server_maximum(engine, llm):
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    engine.add_observation(TEXT)
+    assert engine.search("Alice", k=10**9) == engine.search("Alice", k=100)
+
+
+def test_observation_source_is_stripped_and_capped(engine, llm):
+    llm.queue({"claims": [claim("Paris", TEXT)]})
+    engine.add_observation(TEXT, source="  " + "s" * 300 + "  ")
+    assert [s.root_path for s in engine._store.list_sources()] == ["s" * 200]
+
+
 def test_search_validation(engine):
     with pytest.raises(ValueError):
         engine.search("x", as_of=datetime(2024, 1, 1))
