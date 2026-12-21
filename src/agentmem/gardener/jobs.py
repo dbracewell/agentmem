@@ -144,6 +144,7 @@ def dedup_job(ctx: JobContext) -> dict[str, Any]:
                 reason,
                 cand.score,
                 registry=ctx.predicates,
+                overwrite_only=ctx.settings.ablation.overwrite_only,
             )
         except dedup.MergeError:
             stats["skipped"] += 1
