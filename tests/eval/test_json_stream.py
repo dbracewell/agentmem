@@ -73,6 +73,14 @@ def test_offset_points_at_the_problem(tmp_path: Path) -> None:
         read(path, 2)
 
 
+def test_invalid_utf8_reports_file_byte_offset(tmp_path: Path) -> None:
+    path = tmp_path / "bad.json"
+    path.write_bytes(b'["' + b"a" * 20000 + b"\xff" + b'"]')
+    with pytest.raises(DatasetError, match="byte offset 20002") as info:
+        list(iter_json_array(path, HOW))
+    assert str(path) in str(info.value)
+
+
 def test_missing_file(tmp_path: Path) -> None:
     with pytest.raises(DatasetError, match=HOW):
         list(iter_json_array(tmp_path / "nope.json", HOW))

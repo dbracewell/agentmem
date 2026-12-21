@@ -4,6 +4,7 @@ Downloads go over HTTPS only, into ``eval/data/`` (gitignored): benchmarks are n
 (architecture §8).
 """
 
+import codecs
 import hashlib
 import json
 import os
@@ -54,6 +55,11 @@ def read_records(path: Path, how_to_download: str) -> list:
 
 _BLOCK_CHARS = 1 << 20
 _WHITESPACE = " \t\n\r"
+_NUMBER_TAIL = ".eE+-"  # raw_decode stops before these when the rest of a number is unread
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def iter_json_array(
@@ -71,7 +77,7 @@ def iter_json_array(
         raise DatasetError(f"no dataset file at {path}. {how_to_download}")
     decoder = json.JSONDecoder()
     try:
-        file = path.open(encoding="utf-8")
+        file = path.open("rb")
     except OSError as error:
         raise DatasetError(f"cannot read {path}: {describe(error)}. {how_to_download}") from error
 
@@ -86,21 +92,34 @@ def iter_json_array(
         base = 0  # file offset of buffer[0]
         eof = False
         grow = block_chars
+        byte_offset = 0  # bytes read so far, for decoding errors
+        utf8 = codecs.getincrementaldecoder("utf-8")()
 
         def fill() -> bool:
             """Read more into ``buffer``; False at the end of the file."""
             nonlocal buffer, start, base, eof, grow
             if eof:
                 return False
+            nonlocal byte_offset
             try:
-                block = file.read(grow)
-            except (OSError, ValueError) as error:
+                raw = file.read(grow)
+            except OSError as error:
                 raise DatasetError(
                     f"cannot read {path}: {describe(error)}. {how_to_download}"
                 ) from error
-            if not block:
+            try:
+                block = utf8.decode(raw, final=not raw)
+            except UnicodeDecodeError as error:
+                raise DatasetError(
+                    f"{path} is not valid UTF-8: {error.reason} at byte offset "
+                    f"{byte_offset + error.start}. {how_to_download}"
+                ) from error
+            byte_offset += len(raw)
+            if not raw:
                 eof = True
                 return False
+            if not block:
+                return fill()
             buffer = buffer[start:] + block
             base += start
             start = 0
@@ -147,7 +166,8 @@ def iter_json_array(
                     raise fail(f"invalid JSON ({error.msg})", base + error.pos) from error
                 except RecursionError as error:
                     raise fail("JSON nested too deeply", base + start) from error
-                if end == len(buffer) and fill():
+                tail = buffer[end:]
+                if (not tail or (_is_number(value) and not tail.strip(_NUMBER_TAIL))) and fill():
                     # A number may continue in the next block; decode again.
                     grow *= 2
                     continue
