@@ -65,6 +65,9 @@ max_retries = 2
 [resolver]
 lexical_threshold = 0.85
 vector_threshold = 0.88
+# Entity types that count as the same type (applied after case, spacing, _ and - are ignored).
+# Empty by default. For example: type_aliases = { organization = "org", company = "org" }
+type_aliases = {}
 
 [gardener]
 interval_seconds = 300

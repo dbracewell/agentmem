@@ -189,6 +189,9 @@ class ExtractionSettings(Section):
 class ResolverSettings(Section):
     lexical_threshold: Fraction = 0.85
     vector_threshold: Fraction = 0.88
+    type_aliases: dict[NonEmptyStr, NonEmptyStr] = Field(default_factory=dict)
+    """Maps an entity type to the one it counts as (``organization = "org"``), applied after
+    ``type_key``, so synonymous types are compatible. Empty by default."""
 
 
 class GardenerSettings(Section):
