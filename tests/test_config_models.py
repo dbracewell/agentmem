@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agentmem.config import ConfigError, Settings, load_settings
+from agentmem.config import ConfigError, ModelSettings, Settings, load_settings
 
 BASE = """
 [models.extraction]
@@ -92,8 +92,74 @@ def test_extra_body_merges_key_by_key(tmp_path):
 
 
 def test_keys_stay_out_of_hash_and_repr(tmp_path):
+    without_key = load(tmp_path, BASE)
     settings = load(tmp_path, BASE + 'api_key = "sk-secret"\n')
     assert settings.models.judge.api_key is not None
     assert "sk-secret" not in repr(settings)
     assert "sk-secret" not in settings.config_hash()
+    assert settings.config_hash() == without_key.config_hash()
     assert Settings().config_hash() != settings.config_hash()
+
+
+def test_env_base_url_and_extra_body_merge_across_tables():
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION__BASE_URL": "http://localhost:9123/v1",
+        "AGENTMEM_MODELS__EXTRACTION__MODEL": "env-model",
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps({"a": 1, "nested": {"x": 1, "y": 2}}),
+        "AGENTMEM_MODELS__JUDGE__EXTRA_BODY": json.dumps({"b": 2, "nested": {"y": 3}}),
+    }
+    models = load_settings(env=env).models
+    for table in (models.gardener, models.synthesis, models.judge):
+        assert table.base_url == "http://localhost:9123/v1"
+        assert table.model == "env-model"
+    assert models.judge.extra_body == {"a": 1, "b": 2, "nested": {"x": 1, "y": 3}}
+    assert models.gardener.extra_body == {"a": 1, "nested": {"x": 1, "y": 2}}
+
+
+def test_frontier_via_env_still_needs_its_own_model():
+    base_env = {
+        "AGENTMEM_MODELS__EXTRACTION__MODEL": "small",
+        "AGENTMEM_MODELS__EXTRACTION__BASE_URL": "http://localhost:9000/v1",
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps({"a": 1}),
+    }
+    with pytest.raises(ConfigError, match=r"models\.frontier: .*'model' is required"):
+        load_settings(
+            env=base_env | {"AGENTMEM_MODELS__FRONTIER__EXTRA_BODY": json.dumps({"b": 2})}
+        )
+    models = load_settings(
+        env=base_env
+        | {
+            "AGENTMEM_MODELS__FRONTIER__MODEL": "big",
+            "AGENTMEM_MODELS__FRONTIER__EXTRA_BODY": json.dumps({"b": 2}),
+        }
+    ).models
+    assert models.frontier is not None
+    assert models.frontier.base_url == "http://localhost:9000/v1"
+    assert models.frontier.model == "big"
+    assert models.frontier.extra_body == {"a": 1, "b": 2}
+
+
+def test_extra_body_size_boundary_and_non_finite_floats():
+    overhead = len(json.dumps({"a": ""}).encode("utf-8"))
+    exact = "x" * (8 * 1024 - overhead)
+    assert ModelSettings(extra_body={"a": exact}).extra_body == {"a": exact}
+    with pytest.raises(ConfigError, match="8192 bytes"):
+        load_settings(
+            env={}, overrides={"models": {"extraction": {"extra_body": {"a": exact + "x"}}}}
+        )
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ConfigError, match="JSON-serialisable"):
+            load_settings(env={}, overrides={"models": {"extraction": {"extra_body": {"x": bad}}}})
+
+
+def test_extra_body_merges_across_file_and_env(tmp_path):
+    text = BASE + "extra_body = { a = 1, nested = { x = 1, y = 2 } }\n"
+    env = {
+        "AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps({"b": 2, "nested": {"y": 3, "z": 4}})
+    }
+    models = load(tmp_path, text, env=env).models
+    expected = {"a": 1, "b": 2, "nested": {"x": 1, "y": 3, "z": 4}}
+    assert models.extraction.extra_body == expected
+    assert models.gardener.extra_body == expected
+    assert models.synthesis.extra_body == expected
+    assert models.judge.extra_body == expected
