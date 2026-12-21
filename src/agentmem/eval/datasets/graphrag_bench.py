@@ -86,7 +86,11 @@ def load(path: str | Path, limit: int | None = None) -> Iterator[BenchItem]:
                 return
             item = _item(questions_path, index, data, corpora)
             if item.item_id in seen:
-                raise DatasetError(questions_path, "duplicate id", entry=item.item_id)
+                # The published novel file reuses an id for two different questions, so keep
+                # both and make the later one unique by its position in its file.
+                item = item.model_copy(update={"item_id": f"{item.item_id}#{subset}-{index}"})
+                if item.item_id in seen:
+                    raise DatasetError(questions_path, "duplicate id", entry=item.item_id)
             seen.add(item.item_id)
             yield item
 

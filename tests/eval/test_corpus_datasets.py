@@ -153,11 +153,12 @@ def test_drift_allows_same_timestamp_for_different_sources_and_normalizes_offset
 def test_graphrag_bench_fixture_loads():
     items = list(graphrag_bench.load(FIXTURE))
 
-    assert [item.item_id for item in items] == ["Medical-1", "Medical-2", "Novel-q1"]
+    assert [item.item_id for item in items] == ["Medical-1", "Medical-2", "Novel-q1", "Novel-q2"]
     assert [item.query_type for item in items] == [
         QueryType.FACTUAL,
         QueryType.GLOBAL,
         QueryType.HYBRID,
+        QueryType.GLOBAL,
     ]
     (novel,) = items[2].inputs
     assert novel.source == "Novel-2"
@@ -180,7 +181,6 @@ def test_graphrag_bench_limit():
         ({"answer": None}, "answer"),
         ({"source": "Nowhere"}, "unknown source"),
         ({"question_type": "Riddle"}, "unknown question_type"),
-        ({"id": "Medical-1"}, "duplicate id"),
     ],
 )
 def test_graphrag_bench_reports_file_and_id(tmp_path, change, reason):
@@ -247,9 +247,11 @@ def test_graphrag_bench_reports_more_malformed_entries(tmp_path):
     novel_q = directory / "Questions" / "novel_questions.json"
     entries = json.loads(novel_q.read_text(encoding="utf-8"))
     entries[0]["id"] = "Medical-1"
+    entries[1]["id"] = "Medical-1"
     novel_q.write_text(json.dumps(entries), encoding="utf-8")
-    with pytest.raises(DatasetError, match=r"novel_questions.json \(entry Medical-1\): duplicate"):
-        list(graphrag_bench.load(directory))
+    # The real novel file reuses an id for two questions: both are kept, later ones renamed.
+    ids = [item.item_id for item in graphrag_bench.load(directory)]
+    assert ids == ["Medical-1", "Medical-2", "Medical-1#novel-0", "Medical-1#novel-1"]
 
 
 def test_graphrag_bench_maps_creative_generation_to_global(tmp_path):
@@ -260,7 +262,7 @@ def test_graphrag_bench_maps_creative_generation_to_global(tmp_path):
     novel_q.write_text(json.dumps(entries), encoding="utf-8")
 
     items = list(graphrag_bench.load(directory))
-    assert items[-1].query_type == QueryType.GLOBAL
+    assert items[2].query_type == QueryType.GLOBAL
 
 
 def _client(handler) -> httpx.Client:
@@ -281,7 +283,7 @@ def test_download_writes_only_under_eval_data(tmp_path):
 
     assert target == tmp_path / "eval" / "data" / "graphrag_bench"
     assert _files(tmp_path) == {f"eval/data/graphrag_bench/{name}" for name in _files(FIXTURE)}
-    assert len(list(graphrag_bench.load(target))) == 3
+    assert len(list(graphrag_bench.load(target))) == 4
 
 
 def test_download_failure_leaves_no_partial_file(tmp_path):

@@ -4,6 +4,17 @@
     "source": "Novel-2",
     "question": "What animal did the baker keep, and what colour was it?",
     "answer": "A grey goose",
-    "question_type": "Complex Reasoning"
+    "question_type": "Complex Reasoning",
+    "evidence": ["The baker of Elm Street kept a grey goose."],
+    "evidence_triple": [["baker", "keeps", "goose"], ["goose", "is", "grey"]]
+  },
+  {
+    "id": "Novel-q2",
+    "source": "Novel-1",
+    "question": "Write a short scene that continues Maru's trip.",
+    "answer": "Maru tied the boat up and climbed the lighthouse stairs.",
+    "question_type": "Creative Generation",
+    "evidence": ["Maru rowed to the lighthouse at dawn."],
+    "evidence_triple": [["Maru", "rows to", "lighthouse"]]
   }
 ]
