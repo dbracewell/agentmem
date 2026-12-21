@@ -190,7 +190,9 @@ def communities_job(ctx: JobContext) -> dict[str, Any]:
     if ctx.llm is None or ctx.embedder is None:
         logger.info("communities: no gardener model or embedder, skipped")
         return {"skipped": 1}
-    return communities.refresh(ctx.store, ctx.llm, ctx.embedder, stop=ctx.stop).as_dict()
+    return communities.refresh(
+        ctx.store, ctx.llm, ctx.embedder, clock=ctx.clock, stop=ctx.stop
+    ).as_dict()
 
 
 register(Job(COMMUNITIES, communities_job, "detect communities and refresh their summaries"))

@@ -1075,6 +1075,14 @@ class DuckDBStore:
                 ],
             )
 
+    def delete_community(self, community_id: str) -> bool:
+        with self._transaction() as cursor:
+            row = cursor.execute(
+                "DELETE FROM communities WHERE community_id = ? RETURNING community_id",
+                [community_id],
+            ).fetchone()
+        return row is not None
+
     def list_communities(self, *, level: int | None = None) -> list[Community]:
         rows = self._rows(
             "SELECT * FROM communities WHERE CAST(? AS INTEGER) IS NULL OR level = ? "

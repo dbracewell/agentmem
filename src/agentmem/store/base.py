@@ -427,6 +427,10 @@ class Store(Protocol):
         """Insert the community, or replace it if its ``community_id`` is already stored."""
         ...
 
+    def delete_community(self, community_id: str) -> bool:
+        """Delete the community; True if a row was removed, False if it was not stored."""
+        ...
+
     def list_communities(self, *, level: int | None = None) -> list[Community]:
         """Communities (of one ``level`` if given) by level and ``community_id``."""
         ...
