@@ -68,6 +68,27 @@ def test_writes_results_summary_and_manifest(tmp_path):
     assert manifest["config_hash"] == Settings().config_hash()
     assert manifest["model_ids"]["task:judge"] == "fake-judge"
     assert {"flags", "seed", "git_sha", "benchmark"} <= manifest.keys()
+    assert set(manifest["model_endpoints"]) == {"extraction", "gardener", "synthesis", "judge"}
+
+
+def test_manifest_endpoints_contain_no_secret(tmp_path):
+    settings = Settings.model_validate(
+        {
+            "models": {
+                "extraction": {
+                    "base_url": "http://localhost:9000/v1?k=querysecret",
+                    "api_key": "sk-TOPSECRET",
+                    "extra_body": {"flag": "bodysecret"},
+                }
+            }
+        }
+    )
+    out = tmp_path / "out"
+    harness.run_benchmark("fake", [item(1)], FakeSystem(), FakeJudge(), settings, out)
+    text = (out / "manifest.json").read_text()
+    assert json.loads(text)["model_endpoints"]["extraction"]["host"] == "localhost:9000"
+    for secret in ("TOPSECRET", "bodysecret", "querysecret"):
+        assert secret not in text
 
 
 def test_each_item_starts_from_a_reset_system(tmp_path):

@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from agentmem.config import ConfigError, ModelSettings, Settings, load_settings
+from agentmem.config import (
+    ConfigError,
+    ModelSettings,
+    Settings,
+    load_settings,
+    model_endpoints,
+)
 
 BASE = """
 [models.extraction]
@@ -163,3 +169,33 @@ def test_extra_body_merges_across_file_and_env(tmp_path):
     assert models.gardener.extra_body == expected
     assert models.synthesis.extra_body == expected
     assert models.judge.extra_body == expected
+
+
+def test_model_endpoints_hold_no_secrets_or_full_urls(tmp_path):
+    text = (
+        "[models.extraction]\n"
+        'base_url = "http://localhost:9000/v1/path?token=qq"\n'
+        'model = "m"\napi_key = "sk-SECRET"\n'
+        "[models.extraction.extra_body]\n"
+        "chat_template_kwargs = { enable_thinking = false, s = 'VAL' }\n"
+        "[models.frontier]\n"
+        'base_url = "https://api.example.com/v1"\nmodel = "big"\n'
+    )
+    endpoints = model_endpoints(load(tmp_path, text))
+    assert list(endpoints) == ["extraction", "gardener", "synthesis", "judge", "frontier"]
+    assert endpoints["extraction"] == {
+        "host": "localhost:9000",
+        "model": "m",
+        "timeout_seconds": 60.0,
+        "max_tokens": 1024,
+        "extra_body_keys": ["chat_template_kwargs"],
+    }
+    assert endpoints["frontier"]["host"] == "api.example.com"
+    assert endpoints["judge"]["extra_body_keys"] == ["chat_template_kwargs"]
+    dumped = json.dumps(endpoints)
+    for secret in ("SECRET", "qq", "VAL", "/v1", "http"):
+        assert secret not in dumped
+
+
+def test_model_endpoints_omit_unset_frontier(tmp_path):
+    assert "frontier" not in model_endpoints(load(tmp_path, BASE))

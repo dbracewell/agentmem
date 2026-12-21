@@ -397,6 +397,36 @@ def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> 
     return ids
 
 
+def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Where each task's model runs, for manifests and the eval banner.
+
+    Only the host (with its port, if any), model, timeout, max_tokens and the *names* of the
+    ``extra_body`` keys: never keys, user info, paths, queries or extra_body values.
+    """
+    tasks: dict[str, ModelSettings] = {
+        name: getattr(settings.models, name) for name in ("extraction", "gardener", "synthesis")
+    }
+    tasks["judge"] = settings.models.judge
+    if settings.models.frontier is not None:
+        tasks["frontier"] = settings.models.frontier
+    result: dict[str, dict[str, Any]] = {}
+    for task, model in tasks.items():
+        url = httpx.URL(model.base_url)
+        host = url.host
+        if ":" in host:
+            host = f"[{host}]"
+        if url.port is not None:
+            host = f"{host}:{url.port}"
+        result[task] = {
+            "host": host,
+            "model": model.model,
+            "timeout_seconds": model.timeout_seconds,
+            "max_tokens": model.max_tokens,
+            "extra_body_keys": sorted(model.extra_body),
+        }
+    return result
+
+
 def build_manifest(
     settings: Settings,
     *,

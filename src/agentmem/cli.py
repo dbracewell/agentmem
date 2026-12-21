@@ -22,6 +22,7 @@ from agentmem.config import (
     TieringMode,
     expand_user,
     load_settings,
+    model_endpoints,
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
@@ -303,6 +304,14 @@ def _eval(args: argparse.Namespace) -> int:
     out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
     system: object | None = None
     judge: object | None = None
+    for task, endpoint in model_endpoints(settings).items():
+        keys = ",".join(endpoint["extra_body_keys"]) or "-"
+        print(
+            f"agentmem: model {task}: {_printable(endpoint['host'])} "
+            f"model={_printable(endpoint['model'])} timeout={endpoint['timeout_seconds']}s "
+            f"max_tokens={endpoint['max_tokens']} extra_body_keys={_printable(keys)}",
+            file=sys.stderr,
+        )
     try:
         items = harness.load_items(args.benchmark, data, args.limit)
         system = harness.create_system(settings)
@@ -321,8 +330,14 @@ def _eval(args: argparse.Namespace) -> int:
         _close_quietly(system)
         _close_quietly(judge)
     summary = result.summary
+    extraction_failed = summary.get("extraction_failed", 0)
+    failed_note = (
+        f", extraction_failed {extraction_failed}"
+        if isinstance(extraction_failed, int) and extraction_failed > 0
+        else ""
+    )
     print(
-        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed; "
+        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed{failed_note}; "
         f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
     )
     return 0
