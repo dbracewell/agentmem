@@ -593,3 +593,63 @@ def test_implicit_file_rejects_frontier_remote_key_ipv6_unspecified_and_env_json
         )
     }
     assert load_settings(env=env_json_replaced)
+
+
+def test_config_path_tracks_loaded_file_and_is_excluded_from_serialization(tmp_path):
+    assert Settings().config_path is None
+    assert load_settings(env={}).config_path is None
+
+    default_cfg = write(tmp_path, 'db_path = ".agentmem/memory.duckdb"\n')
+    implicit = load_settings(env={})
+    assert implicit.config_path == default_cfg.resolve()
+    assert implicit == Settings()
+    assert implicit.config_hash() == Settings().config_hash()
+    assert "config_path" not in implicit.model_dump()
+    assert "config_path" not in implicit.model_dump_json()
+
+    custom = tmp_path / "custom.toml"
+    custom.write_text('db_path = ".agentmem/memory.duckdb"\n')
+    explicit = load_settings(custom, env={})
+    assert explicit.config_path == custom.resolve()
+    assert explicit == Settings()
+    assert explicit.model_copy().config_path == custom.resolve()
+    assert "config_path" not in explicit.model_dump()
+
+
+def test_source_inside_or_equal_to_cache_dir_is_rejected(tmp_path):
+    cache = tmp_path / "cache"
+    nested = cache / "src"
+    sibling = tmp_path / "cache-notes"
+    nested.mkdir(parents=True)
+    sibling.mkdir()
+    link = tmp_path / "link_to_cache_src"
+    link.symlink_to(nested)
+
+    inside_cfg = tmp_path / "inside.toml"
+    inside_cfg.write_text(
+        f'[embedding]\ncache_dir = "{cache.as_posix()}"\n'
+        f'[[sources]]\npath = "{nested.as_posix()}"\n'
+    )
+    with pytest.raises(ConfigError, match="inside embedding.cache_dir"):
+        load_settings(inside_cfg, env={})
+
+    equal_cfg = tmp_path / "equal.toml"
+    equal_cfg.write_text(
+        f'[embedding]\ncache_dir = "{cache.as_posix()}"\n[[sources]]\npath = "{cache.as_posix()}"\n'
+    )
+    with pytest.raises(ConfigError, match="embedding.cache_dir"):
+        load_settings(equal_cfg, env={})
+
+    link_cfg = tmp_path / "link.toml"
+    link_cfg.write_text(
+        f'[embedding]\ncache_dir = "{cache.as_posix()}"\n[[sources]]\npath = "{link.as_posix()}"\n'
+    )
+    with pytest.raises(ConfigError, match="inside embedding.cache_dir"):
+        load_settings(link_cfg, env={})
+
+    sibling_cfg = tmp_path / "sibling.toml"
+    sibling_cfg.write_text(
+        f'[embedding]\ncache_dir = "{cache.as_posix()}"\n'
+        f'[[sources]]\npath = "{sibling.as_posix()}"\n'
+    )
+    assert load_settings(sibling_cfg, env={}).sources[0].path == sibling
