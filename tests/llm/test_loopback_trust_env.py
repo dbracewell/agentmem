@@ -1,3 +1,7 @@
+import http.server
+import json
+import threading
+
 import httpx
 import pytest
 
@@ -52,6 +56,58 @@ def test_every_loopback_form_disables_trust_env(host: str) -> None:
         assert client._http._trust_env is False
     finally:
         client._http.close()
+
+
+def test_loopback_requests_bypass_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Transport-level: with proxy env set, loopback requests go to the loopback transport."""
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+
+    def serve(hits: list[str]) -> http.server.HTTPServer:
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    target_hits: list[str] = []
+    proxy_hits: list[str] = []
+    target, proxy = serve(target_hits), serve(proxy_hits)
+    try:
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_port}")
+
+        def complete(base_url: str) -> None:
+            client = OpenAICompatibleClient(ModelSettings(base_url=base_url), env={})
+            try:
+                assert client.complete("hello") == "hi"
+            finally:
+                client._http.close()
+
+        # Loopback goes straight to the target, never through the proxy from the environment.
+        complete(f"http://127.0.0.1:{target.server_port}/v1")
+        assert target_hits == ["/v1/chat/completions"]
+        assert proxy_hits == []
+        # Control: a non-loopback host does honour the proxy env, so the check can fail.
+        complete("http://example.invalid:8080/v1")
+        assert proxy_hits == ["http://example.invalid:8080/v1/chat/completions"]
+        assert len(target_hits) == 1
+    finally:
+        for server in (target, proxy):
+            server.shutdown()
+            server.server_close()
 
 
 def test_loopback_alias_disables_trust_env() -> None:

@@ -155,13 +155,30 @@ def test_every_action_is_pinned_to_a_sha_with_version_comment() -> None:
 
 
 def test_every_checkout_disables_persisted_credentials() -> None:
-    for name, body in _job_blocks(WORKFLOW.read_text(encoding="utf-8")).items():
-        steps = re.split(r"(?m)^      - ", body)
-        for step in steps:
-            if step.startswith("uses: actions/checkout@"):
-                assert re.search(r"^\s+persist-credentials:\s*false\s*$", step, re.MULTILINE), (
-                    f"{name}: checkout must set persist-credentials: false"
-                )
+    jobs = _job_blocks(WORKFLOW.read_text(encoding="utf-8"))
+    assert jobs
+    for name, body in jobs.items():
+        if name == "ci-ok":  # the gate only inspects needs.*.result and checks nothing out
+            continue
+        # Split on the step list items at whatever indent the file uses (not a fixed 6 spaces).
+        item = re.compile(r"^(\s*)- ")
+        lines = body.splitlines()
+        indents = [len(m.group(1)) for line in lines if (m := item.match(line))]
+        assert indents, f"{name}: job has no steps"
+        step_indent = min(indents)
+        steps: list[list[str]] = []
+        for line in lines:
+            m = item.match(line)
+            if m and len(m.group(1)) == step_indent:
+                steps.append([line])
+            elif steps:
+                steps[-1].append(line)
+        checkouts = [s for s in steps if re.search(r"uses:\s*actions/checkout@", "\n".join(s))]
+        assert checkouts, f"{name}: job must have at least one checkout step"
+        for step in checkouts:
+            assert re.search(
+                r"^\s+persist-credentials:\s*false\s*$", "\n".join(step), re.MULTILINE
+            ), f"{name}: checkout must set persist-credentials: false"
 
 
 def test_every_job_has_timeout_and_ci_ok_has_no_permissions() -> None:
