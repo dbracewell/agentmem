@@ -92,17 +92,16 @@ def test_limit_zero_writes_an_empty_results_file(tmp_path):
     assert result.summary["latency_p95_seconds"] is None
 
 
-def test_a_judge_failure_is_recorded_like_any_other_item_failure(tmp_path):
+def test_a_judge_failure_keeps_the_answer(tmp_path):
     result = run(tmp_path, [item(1), item(2), item(3)], judge=ConstJudge(fail_on="fact 2"))
 
     rows = lines(tmp_path)
-    assert [row["error"] is None for row in rows] == [True, False, True]
-    assert rows[1]["error"].startswith("LLMError:")
-    assert [rows[1][key] for key in ("prediction", "verdict", "token_f1", "exact_match")] == (
-        [None] * 4
-    )
-    assert result.summary["errors"] == 1
-    assert result.summary["answered"] == 2
+    assert [row["error"] for row in rows] == [None] * 3
+    assert rows[1]["judge_error"].startswith("LLMError:")
+    assert (rows[1]["prediction"], rows[1]["verdict"]) == ("fact 2", None)
+    assert result.summary["errors"] == 0
+    assert result.summary["judge_errors"] == 1
+    assert result.summary["answered"] == 3
 
 
 def test_unparseable_verdicts_stay_out_of_the_accuracy(tmp_path):
@@ -199,6 +198,8 @@ LINE_KEYS = {
     "category",
     "usage",
     "judge_error",
+    "judge_model",
+    "judge_usage",
     "attempts",
 }
 
