@@ -19,6 +19,20 @@ class LLMTokenLimitError(LLMError):
     """The model ran out of ``max_tokens`` before it produced a usable answer."""
 
 
+class LLMRateLimitError(LLMError):
+    """The server kept answering HTTP 429 after the configured retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the model server is rate limiting requests (HTTP 429)")
+
+
+class LLMQuotaError(LLMError):
+    """The account's quota is used up, so retrying cannot help."""
+
+    def __init__(self) -> None:
+        super().__init__("the model server reports that the quota is used up (HTTP 429)")
+
+
 @runtime_checkable
 class LLMClient(Protocol):
     @property

@@ -35,6 +35,11 @@ model = "qwen2.5-7b-instruct"
 timeout_seconds = 60
 max_tokens = 1024
 temperature = 0.0
+# Request shape, for endpoints with other rules. A table with a different base_url does not inherit
+# the first two.
+max_tokens_field = "max_tokens"  # or "max_completion_tokens"
+send_temperature = true          # false leaves `temperature` out of the request
+rate_limit_retries = 5           # retries after HTTP 429 (at most 60 s apart); 0 turns them off
 # api_key_env = "MY_MODEL_API_KEY"   # environment variable holding the key, if one is needed
 #
 # Reasoning model on a single local server: this one table is enough. gardener, synthesis and judge
