@@ -371,3 +371,86 @@ def test_extra_body_different_endpoint_with_own_key_and_unset_base_url(tmp_path)
     models = load(tmp_path, text).models
     assert models.judge.extra_body == {"b": 2}
     assert models.gardener.extra_body == {"a": 1, "c": 3, "nested": {"x": 1, "y": 9}}
+
+
+@pytest.mark.parametrize(
+    "section,extra_lines",
+    [
+        ("extraction", "extra_body = { a = 1 }\n"),
+        ("gardener", "extra_body = {}\n"),
+        ("synthesis", "extra_body = { a = 1 }\n"),
+        ("judge", "extra_body = { a = 1 }\n"),
+        ("frontier", 'model = "big"\nextra_body = { a = 1 }\n'),
+    ],
+)
+def test_implicit_file_extra_body_exits_2_for_any_model_table(
+    tmp_path, monkeypatch, capsys, section, extra_lines
+):
+    from agentmem.cli import main
+    from agentmem.config import SettingsValidationError
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "agentmem.toml"
+    file.write_text(f"[models.{section}]\n{extra_lines}")
+
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(env={})
+
+    assert main(["query", "x"]) == 2
+    assert f"models.{section}.extra_body is set" in capsys.readouterr().err
+
+    # Higher layers do not bypass the untrusted implicit-file rejection.
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(env={f"AGENTMEM_MODELS__{section.upper()}__EXTRA_BODY": '{"b": 2}'})
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(overrides={"models": {section: {"extra_body": {"b": 2}}}}, env={})
+
+
+def test_explicit_config_cli_does_not_reject_extra_body_as_usage_error(tmp_path, monkeypatch):
+    from agentmem.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "agentmem.toml"
+    file.write_text(
+        f'db_path = "{(tmp_path / "m.duckdb").as_posix()}"\n'
+        '[embedding]\nprovider = "hashing"\n'
+        "[models.judge]\nextra_body = { a = 1 }\n"
+    )
+    assert main(["--config", str(file), "query", "x"]) == 0
+
+
+def test_extra_body_depth_boundary_and_direct_merge(tmp_path):
+    from agentmem.config import _merge
+
+    load_settings(overrides={"models": {"extraction": {"extra_body": _nested(31)}}}, env={})
+    with pytest.raises(ConfigError):
+        load_settings(overrides={"models": {"extraction": {"extra_body": _nested(32)}}}, env={})
+
+    # File + env bypasses _drop_none so _merge / _check_inherited_depth handle both tables.
+    path = tmp_path / "deep.toml"
+    path.write_text("[models.extraction.extra_body." + ".".join(["k"] * 40) + "]\nleaf = 1\n")
+    env = {"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps(_nested(40))}
+    with pytest.raises(ConfigError):
+        load_settings(path, env=env)
+
+    deep = _nested(100)
+    with pytest.raises(ConfigError):
+        _merge(deep, deep)
+
+    cyclic: dict = {}
+    cyclic["k"] = cyclic
+    with pytest.raises(ConfigError):
+        load_settings(overrides={"models": {"extraction": {"extra_body": cyclic}}}, env={})
+
+
+def test_nested_extra_body_is_not_shared_with_frontier(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { n = { x = 1 }, items = [1, 2] }\n"
+        + '[models.frontier]\nmodel = "big"\n'
+    )
+    models = load(tmp_path, text).models
+    assert models.frontier is not None
+    models.frontier.extra_body["n"]["x"] = 77
+    models.frontier.extra_body["items"].append(9)
+    assert models.extraction.extra_body == {"n": {"x": 1}, "items": [1, 2]}
