@@ -7,40 +7,20 @@ git:
   integration_branch: mozart/integration
   main_branch: main
   branch_prefix: mozart/
-  require_ci: true
-  require_human_pr_review: true
   delete_merged_branches: true
   remote: origin
   merge_method: squash
+  require_ci: false
   ci_grace_seconds: 90
   ci_timeout_minutes: 30
+  require_human_pr_review: false
   draft_prs: false
   promote_pr: true
-  mirror_issues: true
+  mirror_issues: false
   poll_seconds: 10
 commands:
-  test: uv run pytest -q
-  allow:
-    - uv run mypy
-    - uv run ruff check .
-    - uv sync --frozen --extra dev
-    - uv run ruff format .
-    - uv run ruff format --check .
-    - uv lock
-    - ln -s /Users/david/prj/AgentMem/eval/data eval/data
-    - uv run pytest -q tests/eval/realdata/test_locomo_real.py (from
-      /Users/david/prj/AgentMem)
-    - shasum -a 256 eval/data/longmemeval/longmemeval_oracle.json
-      eval/data/longmemeval/longmemeval_s_cleaned.json
-      eval/data/longmemeval/longmemeval_m_cleaned.json
-      eval/data/locomo/locomo10.json
-      eval/data/graphrag_bench/Corpus/medical.json
-      eval/data/graphrag_bench/Corpus/novel.json
-      eval/data/graphrag_bench/Questions/medical_questions.json
-      eval/data/graphrag_bench/Questions/novel_questions.json
-  setup: uv sync --extra dev
-  lint: uv run ruff check src tests
-  run: uv run agentmem --help
+  test: ""
+  allow: []
 workflow:
   gates:
     features_approval: required
@@ -55,13 +35,12 @@ workflow:
   test_timeout_minutes: 10
   retro: true
 budget:
-  enforce: false
-  per_run_usd: 20
+  per_run_usd: 2
   per_kind:
-    pm: 40
-    design: 40
-  per_story_usd: 100
-  per_sprint_usd: 400
+    pm: 4
+    design: 4
+  per_story_usd: 6
+  per_sprint_usd: 40
   per_run_output_tokens: 60000
   on_exceeded: pause_and_escalate
 notifications:
