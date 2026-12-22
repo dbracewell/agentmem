@@ -145,6 +145,21 @@ def test_response_over_the_cap_raises_without_reading_it_all(monkeypatch):
     assert len(produced) < 20
 
 
+def test_many_one_byte_chunks_stop_at_the_cap(monkeypatch):
+    monkeypatch.setattr(openai_compat, "_MAX_RESPONSE_BYTES", 1000)
+    produced = []
+
+    def body():
+        for _ in range(100_000):
+            produced.append(1)
+            yield b"x"
+
+    llm = make(lambda r: httpx.Response(200, content=body()))
+    with pytest.raises(LLMError, match="size limit"):
+        llm.complete("hi")
+    assert len(produced) < 2000
+
+
 def test_declared_oversize_content_length_is_rejected_without_reading_body(monkeypatch):
     monkeypatch.setattr(openai_compat, "_MAX_RESPONSE_BYTES", 10)
     produced = []

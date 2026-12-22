@@ -279,6 +279,9 @@ def main() -> None:
     except (StoreError, EmbedderError, OSError) as error:
         _error(" ".join(str(error).split()))
         raise SystemExit(1) from None
+    except Exception as error:
+        _error(type(error).__name__)
+        raise SystemExit(1) from None
     try:
         server = build_server(engine, max_observation_chars=engine.settings.max_observation_chars)
         server.run("stdio")

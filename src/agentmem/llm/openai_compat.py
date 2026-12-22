@@ -170,7 +170,7 @@ class OpenAICompatibleClient:
             if declared.isascii() and declared.isdigit():
                 if len(declared) > 15 or int(declared) > _MAX_RESPONSE_BYTES:
                     raise _ResponseTooLarge
-            chunks: list[bytes] = []
+            received = bytearray()
             size = 0
             # iter_raw: no decoder runs, so the cap applies to the bytes actually received.
             # (A test transport may hand over an already-read body; no decoder applies then either.)
@@ -182,10 +182,10 @@ class OpenAICompatibleClient:
                 size += len(chunk)
                 if size > _MAX_RESPONSE_BYTES:
                     raise _ResponseTooLarge
-                chunks.append(chunk)
+                received += chunk
             if _monotonic() > deadline:
                 raise httpx.ReadTimeout("total response duration exceeded")
-            return response.status_code, b"".join(chunks)
+            return response.status_code, bytes(received)
 
 
 class _ResponseTooLarge(Exception):
