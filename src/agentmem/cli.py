@@ -30,6 +30,7 @@ from agentmem.eval import commands as eval_commands
 from agentmem.eval import harness, selection
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
+from agentmem.eval.judging import JudgingError, judge_budget
 from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
@@ -400,6 +401,8 @@ def _eval(args: argparse.Namespace) -> int:
                 "not judged; run agentmem eval-judge --rejudge to grade all with this one",
                 file=sys.stderr,
             )
+        if judging:
+            judge_budget(settings)  # a remote judge that may not start stops the command here
         print(f"agentmem: writing the run to {_printable(out)}", file=sys.stderr)
         system = harness.create_system(settings)
         judge = harness.create_judge(settings) if judging else None
@@ -427,6 +430,9 @@ def _eval(args: argparse.Namespace) -> int:
     except (harness.EvalError, LLMError) as error:
         _error(str(error))
         return 1
+    except JudgingError as error:
+        _error(f"{error}; or pass --no-judge to only answer")
+        return 1
     finally:
         _close_quietly(system)
         _close_quietly(judge)
@@ -448,6 +454,12 @@ def _eval(args: argparse.Namespace) -> int:
         f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed{failed_note}; "
         f"{judged}; results in {_printable(out)}"
     )
+    if result.judging_stopped is not None:
+        _error(
+            f"{result.judging_stopped}. The run is incomplete; its answers are saved. Then run "
+            f"agentmem eval-judge {out} with the same config"
+        )
+        return 1
     return 0
 
 

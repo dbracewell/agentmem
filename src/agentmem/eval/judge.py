@@ -39,6 +39,12 @@ PROMPT_SHA256 = hashlib.sha256(
 """Changes with anything the judge is told."""
 
 
+def judge_prompt(question: str, gold_answer: str, prediction: str) -> str:
+    """What the judge model is sent for one answer."""
+    data = json.dumps({"question": question, "reference_answer": gold_answer, "answer": prediction})
+    return _PROMPT.format(data=data)
+
+
 class LLMJudge:
     def __init__(self, client: LLMClient) -> None:
         self._client = client
@@ -67,11 +73,9 @@ class LLMJudge:
         """
         if not prediction.strip():
             return Verdict.INCORRECT
-        data = json.dumps(
-            {"question": question, "reference_answer": gold_answer, "answer": prediction}
-        )
+        prompt = judge_prompt(question, gold_answer, prediction)
         try:
-            reply = self._client.complete_json(_PROMPT.format(data=data), VERDICT_SCHEMA)
+            reply = self._client.complete_json(prompt, VERDICT_SCHEMA)
         except LLMReplyError:
             return Verdict.UNPARSEABLE
         correct = reply.get("correct")
