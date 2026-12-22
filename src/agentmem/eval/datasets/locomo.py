@@ -32,12 +32,12 @@ _ADVERSARIAL = 5
 NO_ANSWER = "No information available"
 """The gold answer of adversarial questions, which the conversation does not answer."""
 
-_QUERY_TYPES = {
-    1: QueryType.HYBRID,  # multi-hop
-    2: QueryType.TEMPORAL,
-    3: QueryType.HYBRID,  # open-domain inference
-    4: QueryType.FACTUAL,  # single-hop
-    _ADVERSARIAL: QueryType.FACTUAL,
+_CATEGORIES = {
+    1: ("multi-hop", QueryType.HYBRID),
+    2: ("temporal", QueryType.TEMPORAL),
+    3: ("open-domain", QueryType.HYBRID),  # inference
+    4: ("single-hop", QueryType.FACTUAL),
+    _ADVERSARIAL: ("adversarial", QueryType.FACTUAL),
 }
 
 _HOW_TO_DOWNLOAD = (
@@ -79,12 +79,15 @@ def _items(path: Path, records: list) -> Iterator[BenchItem]:
             inputs = _inputs(sample_id, record["conversation"])
             for number, qa in enumerate(record["qa"]):
                 category = qa["category"]
+                name, query_type = _CATEGORIES[category]
                 yield BenchItem(
                     item_id=f"{sample_id}-q{number}",
                     inputs=inputs,
                     question=qa["question"],
                     gold_answer=NO_ANSWER if category == _ADVERSARIAL else str(qa["answer"]),
-                    query_type=_QUERY_TYPES[category],
+                    query_type=query_type,
+                    group=sample_id,
+                    category=name,
                 )
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise DatasetError(

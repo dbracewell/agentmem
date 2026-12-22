@@ -53,3 +53,15 @@ def test_every_question_type_is_mapped(directory: Path) -> None:
     items = list(graphrag_bench.load(directory))
     assert len(items) == sum(seen.values())
     assert {item.query_type for item in items} <= set(QueryType)
+    assert Counter(item.category for item in items) == seen
+
+
+def test_groups_name_the_subset_and_corpus(directory: Path) -> None:
+    items = list(graphrag_bench.load(directory))
+
+    inputs = {}
+    for item in items:
+        subset = "medical" if item.item_id.startswith("Medical-") else "novel"
+        (corpus,) = item.inputs
+        assert item.group == f"{subset}/{corpus.source}", item.item_id
+        assert inputs.setdefault(item.group, item.inputs) == item.inputs, item.item_id

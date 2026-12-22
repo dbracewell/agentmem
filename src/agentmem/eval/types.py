@@ -35,6 +35,10 @@ class BenchItem(Model):
     """The time the question asks about; ``None`` asks about the current state."""
     tests_update: bool = False
     """Whether a later input contradicts an earlier one that the question depends on."""
+    group: str | None = None
+    """Items with the same group have the same inputs; ``None`` if the item is in no group."""
+    category: str | None = None
+    """The dataset's own question type, if it has one."""
 
     @model_validator(mode="after")
     def _time_ordered(self) -> Self:

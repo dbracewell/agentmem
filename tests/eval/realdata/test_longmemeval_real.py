@@ -20,6 +20,8 @@ def test_oracle_parses_fully_and_every_question_type_is_mapped(real_data):
     assert items
     assert all(item.inputs and item.question and item.gold_answer for item in items)
     assert {item.query_type for item in items} <= set(longmemeval._QUERY_TYPES.values())
+    assert {item.category for item in items} <= set(longmemeval._QUERY_TYPES)
+    assert all(item.category and item.group is None for item in items)
 
 
 @pytest.mark.parametrize("name", ["s_cleaned", "m_cleaned"])
