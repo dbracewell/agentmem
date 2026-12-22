@@ -97,6 +97,25 @@ def test_ingest_then_answer_contains_the_fact(system, llm):
     assert "Paris" in claims[0][1]
 
 
+def test_drift_style_inputs_give_the_model_path_and_project(system, llm):
+    empty = {"claims": []}
+    llm.queue(empty, empty, empty, empty)
+    system.reset()
+    system.ingest(
+        [
+            BenchInput(text="# Lanternfish\n\nA server.\n", at=OLD, source="repo/README.md"),
+            BenchInput(text="DEFAULT_PORT = 8710\n", at=OLD, source="repo/serve.py"),
+            BenchInput(text="DEFAULT_PORT = 9200\n", at=NEW, source="repo/serve.py"),
+            BenchInput(text="Alice lives in Paris.", at=OLD, source="session_1"),
+        ]
+    )
+    prompts = llm.prompts[:4]
+    assert all('Source path: "repo/serve.py"' in p for p in prompts[1:3])
+    assert all('Project: "Lanternfish"' in p for p in prompts[:3])
+    assert "Source path:" not in prompts[3]
+    assert "Project:" not in prompts[3]
+
+
 def test_citations_are_passed_through_and_invented_ids_dropped(system, llm):
     llm.queue(paris())
     system.reset()

@@ -140,6 +140,7 @@ class MemoryEngine:
                 EntityResolver(store, embedder, settings.resolver, clock=clock),
                 self._predicates,
                 clock=clock,
+                sources=settings.sources,
             )
         self._pipeline = IngestPipeline(
             store, embedder, settings=settings.ingest, clock=clock, extract=step

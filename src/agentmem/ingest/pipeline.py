@@ -18,8 +18,9 @@ from datetime import datetime
 from pathlib import Path
 
 from agentmem.clock import Clock, SystemClock
-from agentmem.config import IngestSettings
+from agentmem.config import IngestSettings, SourceConfig
 from agentmem.embed.base import Embedder
+from agentmem.extract.context import SourceContext
 from agentmem.extract.extractor import ClaimExtractor
 from agentmem.extract.predicates import PredicateRegistry
 from agentmem.extract.resolver import EntityResolver
@@ -27,7 +28,8 @@ from agentmem.extract.schema import ExtractedClaim
 from agentmem.extract.temporal_anchor import parse_temporal_anchor
 from agentmem.ingest.chunking import chunk_file
 from agentmem.ingest.hashing import text_hash
-from agentmem.ingest.loaders import LoadError, load_file
+from agentmem.ingest.loaders import LoadError, detect_kind, load_file
+from agentmem.ingest.project import project_for_root
 from agentmem.models import (
     Chunk,
     Claim,
@@ -83,12 +85,66 @@ class ClaimExtractionStep:
         predicates: PredicateRegistry,
         *,
         clock: Clock | None = None,
+        sources: Sequence[SourceConfig] = (),
     ) -> None:
         self._store = store
         self._extractor = extractor
         self._resolver = resolver
         self._predicates = predicates
         self._clock = clock or SystemClock()
+        self._sources = list(sources)
+        self._project_cache: dict[str, str | None] = {}
+
+    def _context(self, document: Document) -> SourceContext | None:
+        """Where the document came from, for the prompt; ``None`` for a note without a file path."""
+        metadata = document.metadata
+        if document.path.startswith("observation:"):
+            raw = metadata.get("path") or metadata.get("source")
+            if not isinstance(raw, str) or not raw.strip():
+                return None
+            path = raw.strip()
+            kind = detect_kind(Path(path))
+            if kind is None:
+                return None
+            project = self._configured_project(document, None)
+            return SourceContext(path=path, project=project, kind=kind).clean()
+        kind = detect_kind(Path(document.path))
+        if kind is None:
+            return None
+        root = self._root_for(document)
+        path = document.path
+        if root is not None and Path(path).is_relative_to(root):
+            path = Path(path).relative_to(root).as_posix()
+        return SourceContext(
+            path=path, project=self._configured_project(document, root), kind=kind
+        ).clean()
+
+    def _root_for(self, document: Document) -> Path | None:
+        target = Path(document.path)
+        best: Path | None = None
+        for config in self._sources:
+            root = Path(os.path.abspath(config.path))
+            if target.is_relative_to(root) and (best is None or len(root.parts) > len(best.parts)):
+                best = root
+        if best is not None:
+            return best
+        source = self._store.get_source(document.source_id)
+        return Path(source.root_path) if source is not None else None
+
+    def _configured_project(self, document: Document, root: Path | None) -> str | None:
+        if root is not None:
+            for config in self._sources:
+                if Path(os.path.abspath(config.path)) == root and config.project:
+                    return config.project
+        value = document.metadata.get("project")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if root is None:
+            return None
+        key = str(root)
+        if key not in self._project_cache:
+            self._project_cache[key] = project_for_root(root) or root.name or None
+        return self._project_cache[key]
 
     def __call__(
         self, document: Document, chunk: Chunk, default_valid_from: datetime | None = None
@@ -97,7 +153,7 @@ class ClaimExtractionStep:
 
         A claim without a date of its own is valid from ``default_valid_from`` (else now).
         """
-        result = self._extractor.extract(chunk)
+        result = self._extractor.extract(chunk, self._context(document))
         if result.error is not None:
             raise ExtractionFailed(result.error)
         report = IngestReport()
