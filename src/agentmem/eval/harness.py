@@ -2,8 +2,8 @@
 
 A run writes a run directory (``agentmem.eval.runs``): the result lines and the ingests as it
 goes, the manifest at the start and the end, and the summary computed from those files. A failure
-on one item is recorded in its line and the run continues; the judge's ``LLMError`` counts as
-such a failure.
+on one item is recorded in its line and the run continues. A judge failure only leaves the answer
+without a verdict (``agentmem.eval.judging``), and a run without a judge gives none.
 
 A directory that already holds a run is left alone unless the new run resumes or overwrites it
 (ADR-0016 §4-5). A resumed run keeps the answered questions and asks the others again.
@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import chain, islice
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from agentmem.config import Settings, git_dirty, git_sha, manifest_dict, model_endpoints
 from agentmem.embed.factory import create_embedder
@@ -30,10 +30,11 @@ from agentmem.eval.baselines.vector_rag import VectorRAG
 from agentmem.eval.datasets import _common, drift, graphrag_bench, locomo, longmemeval
 from agentmem.eval.datasets.errors import clean
 from agentmem.eval.judge import create_judge
+from agentmem.eval.judging import Judge, judge_identity, judge_lines
 from agentmem.eval.runs import RunDir
 from agentmem.eval.selection import ItemHasher, Question, identify, questions_hash
 from agentmem.eval.summary import summarize
-from agentmem.eval.types import BenchItem, Verdict
+from agentmem.eval.types import BenchItem
 from agentmem.llm.openai_compat import OpenAICompatibleClient
 from agentmem.llm.routing import ModelRouter
 from agentmem.llm.usage import Usage
@@ -51,13 +52,6 @@ class EvalError(Exception):
 
 class RunRefused(EvalError):
     """The output directory cannot take this run: a usage error."""
-
-
-class Judge(Protocol):
-    @property
-    def model_id(self) -> str: ...
-
-    def judge(self, question: str, gold_answer: str, prediction: str) -> Verdict: ...
 
 
 Loader = Callable[[Path | None, int | None], Iterator[BenchItem]]
@@ -133,6 +127,14 @@ class Resumption:
     manifest: Mapping[str, Any]
     lines: Mapping[int, Mapping[str, Any]]
     """Its result lines by ``index``."""
+
+    def judged_by_another(self, settings: Settings) -> bool:
+        """Whether it has verdicts that the judge of ``settings`` did not give."""
+        return _has_verdicts(self.lines) and self.manifest.get("judge") != judge_identity(settings)
+
+
+def _has_verdicts(lines: Mapping[int, Mapping[str, Any]]) -> bool:
+    return any(line.get("verdict") is not None for line in lines.values())
 
 
 def check_output(
@@ -247,7 +249,7 @@ def run_benchmark(
     benchmark: str,
     items: Iterable[BenchItem],
     system: MemorySystem,
-    judge: Judge,
+    judge: Judge | None,
     settings: Settings,
     out: Path,
     *,
@@ -268,7 +270,9 @@ def run_benchmark(
 
     ``questions`` identifies ``items`` (``agentmem.eval.selection.identify``); it is worked out
     here if ``items`` is a sequence or the run resumes. A directory that holds a run raises
-    ``RunRefused`` unless ``resume`` or ``overwrite`` is set.
+    ``RunRefused`` unless ``resume`` or ``overwrite`` is set. Without a ``judge`` the answers
+    get no verdict; so do those of a resumed run whose verdicts are from another judge, as one
+    run never holds two judges' verdicts.
     """
     if limit is not None and limit < 0:
         raise ValueError("limit must not be negative")
@@ -294,10 +298,14 @@ def run_benchmark(
         resume=resume,
         overwrite=overwrite,
     )
+    if judge is not None and earlier is not None and earlier.judged_by_another(settings):
+        logger.warning("the run has verdicts from another judge; new answers are not judged")
+        judge = None
 
     run = RunDir(out)
     manifest: dict[str, Any] = {
-        **manifest_dict(settings, {"judge": judge.model_id}),
+        **manifest_dict(settings, {} if judge is None else {"judge": judge.model_id}),
+        "judge": None if judge is None else judge_identity(settings),
         **_identity(benchmark, settings, system_name, selection, limit, questions),
         "held_out": held_out,
         "status": "running",
@@ -315,6 +323,8 @@ def run_benchmark(
         manifest["started_at"] = earlier.manifest.get("started_at", manifest["started_at"])
         dirty = (earlier.manifest.get("git_dirty"), manifest["git_dirty"])
         manifest["git_dirty"] = True if True in dirty else None if None in dirty else False
+        if judge is None and _has_verdicts(earlier.lines):
+            _keep_judge(manifest, earlier.manifest)
         run.resume(manifest)
 
     def seconds() -> float | None:
@@ -343,12 +353,20 @@ def run_benchmark(
     return RunResult(out, summary)
 
 
+def _keep_judge(manifest: dict[str, Any], earlier: Mapping[str, Any]) -> None:
+    """A resumed run without a judge still names the judge of the verdicts it keeps."""
+    manifest["judge"] = earlier.get("judge")
+    ids = earlier.get("model_ids") or {}
+    kept = {key: ids[key] for key in ("judge", "judge_host", "task:judge") if key in ids}
+    manifest["model_ids"] = {**manifest["model_ids"], **kept}
+
+
 def _run_items(
     run: RunDir,
     benchmark: str,
     items: Iterable[BenchItem],
     system: MemorySystem,
-    judge: Judge,
+    judge: Judge | None,
     kept: Mapping[int, Mapping[str, Any]],
 ) -> None:
     """Answer ``items`` in order, writing each line and each ingest into ``run`` as it happens.
@@ -484,7 +502,7 @@ def _run_item(
     item: BenchItem,
     identity: Mapping[str, Any],
     system: MemorySystem,
-    judge: Judge,
+    judge: Judge | None,
     failure: Exception | None,
 ) -> dict[str, Any]:
     line: dict[str, Any] = {
@@ -501,6 +519,8 @@ def _run_item(
         "usage": None,
         "error": None,
         "judge_error": None,
+        "judge_model": None,
+        "judge_usage": None,
     }
     try:
         if failure is not None:
@@ -514,11 +534,6 @@ def _run_item(
             # A failed answer call is counted too.
             line["usage"] = _used_since(system, used_before)
         line["prediction"] = prediction
-        try:
-            line["verdict"] = str(judge.judge(item.question, item.gold_answer, prediction))
-        except Exception as error:
-            line["judge_error"] = _describe(error)
-            raise
         line["token_f1"] = metrics.token_f1(prediction, item.gold_answer)
         line["exact_match"] = metrics.exact_match(prediction, item.gold_answer)
         line["latency_seconds"] = latency
@@ -527,12 +542,14 @@ def _run_item(
         logger.debug("item %s failed", item.item_id, exc_info=True)
         line.update(
             prediction=None,
-            verdict=None,
             token_f1=None,
             exact_match=None,
             latency_seconds=None,
             error=_describe(error),
         )
+    else:
+        if judge is not None:
+            judge_lines(judge, [line])
     return line
 
 

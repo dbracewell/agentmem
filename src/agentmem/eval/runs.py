@@ -18,7 +18,7 @@ import json
 import os
 import secrets
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
@@ -115,6 +115,11 @@ class RunDir:
             for text in _read_lines(path)
         ]
         _replace(path, "".join(f"{text}\n" for text in lines))
+
+    def write_results(self, lines: Iterable[Mapping[str, Any]]) -> None:
+        """Atomically replace the results file with ``lines``."""
+        path = self.results_path(self.read_manifest()["benchmark"])
+        _replace(path, "".join(f"{json.dumps(line, ensure_ascii=False)}\n" for line in lines))
 
     def append_ingest(self, record: Mapping[str, Any]) -> None:
         _append(self.ingests_path, record)

@@ -159,6 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     existing.add_argument("--overwrite", action="store_true", help="replace the run in --out")
     evaluate.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="only answer; grade the saved answers later with eval-judge",
+    )
+    evaluate.add_argument(
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
     )
     evaluate.add_argument(
@@ -347,6 +352,8 @@ def _eval(args: argparse.Namespace) -> int:
     system: object | None = None
     judge: object | None = None
     for task, endpoint in model_endpoints(settings).items():
+        if args.no_judge and task == "judge":
+            continue
         keys = ",".join(endpoint["extra_body_keys"]) or "-"
         print(
             f"agentmem: model {task}: {_printable(endpoint['host'])} "
@@ -375,7 +382,7 @@ def _eval(args: argparse.Namespace) -> int:
             "split": args.split,
             "limit": args.limit,
         }
-        harness.check_output(
+        earlier = harness.check_output(
             out,
             args.benchmark,
             settings,
@@ -385,9 +392,17 @@ def _eval(args: argparse.Namespace) -> int:
             resume=args.resume,
             overwrite=args.overwrite,
         )
+        judging = not args.no_judge
+        if judging and earlier is not None and earlier.judged_by_another(settings):
+            judging = False
+            print(
+                "agentmem: warning: the run has verdicts from another judge, so new answers are "
+                "not judged; run agentmem eval-judge --rejudge to grade all with this one",
+                file=sys.stderr,
+            )
         print(f"agentmem: writing the run to {_printable(out)}", file=sys.stderr)
         system = harness.create_system(settings)
-        judge = harness.create_judge(settings)
+        judge = harness.create_judge(settings) if judging else None
         result = harness.run_benchmark(
             args.benchmark,
             chosen.items,
@@ -424,9 +439,14 @@ def _eval(args: argparse.Namespace) -> int:
         and extraction_failed > 0
         else ""
     )
+    if summary["judge_errors"]:
+        failed_note += f", judge_errors {summary['judge_errors']}"
+    judged = (
+        f"judge accuracy {summary['judge_accuracy']}" if judging else "not judged (see eval-judge)"
+    )
     print(
         f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed{failed_note}; "
-        f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
+        f"{judged}; results in {_printable(out)}"
     )
     return 0
 

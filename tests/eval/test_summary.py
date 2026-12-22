@@ -131,10 +131,10 @@ def test_scores_by_query_type_and_category(tmp_path):
         },
         str(QueryType.TEMPORAL): {
             "items": 2,
-            "answered": 1,
+            "answered": 2,
             "judged": 0,
             "unparseable": 1,
-            "errors": 1,
+            "errors": 0,
             "judge_errors": 1,
             "judge_accuracy": None,
             "token_f1": 1.0,
@@ -152,7 +152,7 @@ def test_scores_by_query_type_and_category(tmp_path):
         "token_f1": 1.0,
     }
     assert summary["judge_errors"] == 1
-    assert summary["unjudged"] == 0
+    assert summary["unjudged"] == 1
     lines = jsonl(tmp_path / "results" / "locomo.jsonl")
     assert lines[4]["judge_error"] == "LLMError: judge down"
     assert [line["judge_error"] for line in lines[:4]] == [None] * 4
