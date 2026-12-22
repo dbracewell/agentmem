@@ -58,7 +58,7 @@ def shown(llm):
     prompt = llm.prompts[-1]
     claims_part = prompt.split("Claims (id, statement):\n")[1]
     claims_text, passages_text = claims_part.split("\n\nPassages:\n")
-    passages_text = passages_text.split("\n\nReply with")[0]
+    passages_text = passages_text.split("\n\nReply with")[0].split("\n\nSource passages")[0]
     claims = [json.loads(line) for line in claims_text.splitlines() if line != "(none)"]
     passages = [json.loads(line) for line in passages_text.splitlines() if line != "(none)"]
     return claims, passages
@@ -146,8 +146,9 @@ def test_explain_diagnoses_the_last_answer(system, llm):
     system.answer("Where does Alice live?")
     info = system.explain("Paris")
     assert info["diagnosis"]["stage"] == "found"
-    assert info["source_fallback"] is False
-    assert info["best_claim_score"] is None
+    # The claim matches the question weakly (hashing embedder), so passages were added.
+    assert info["source_fallback"] is True
+    assert isinstance(info["best_claim_score"], float)
     assert info["cited_paths"] == []
 
 
@@ -159,7 +160,7 @@ def test_explain_without_diagnosis_still_reports_source_fallback(llm, router, ha
     created.answer("Where does Alice live?")
     info = created.explain("Paris")
     assert "diagnosis" not in info
-    assert info["source_fallback"] is False
+    assert info["source_fallback"] is True
     created.close()
 
 
@@ -193,12 +194,12 @@ def test_harness_with_eval_diagnose_false_omits_diagnosis_and_keeps_source_fallb
     ]
     assert line["error"] is None
     assert "diagnosis" not in line
-    assert line["source_fallback"] is False
-    assert line["best_claim_score"] is None
+    assert line["source_fallback"] is True
+    assert isinstance(line["best_claim_score"], float)
     assert line["cited_paths"] == []
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
     assert "diagnosis_stages" not in summary
-    assert summary["source_fallback_answers"] == 0
+    assert summary["source_fallback_answers"] == 1
 
 
 def test_explain_tracks_last_as_of_and_clears_on_reset(system, llm):
@@ -212,7 +213,11 @@ def test_explain_tracks_last_as_of_and_clears_on_reset(system, llm):
     assert system.explain("Berlin")["diagnosis"]["stage"] == "contradiction"
 
     system.reset()
-    assert system.explain("Paris")["diagnosis"]["stage"] == "not_in_source"
+    info = system.explain("Paris")
+    assert info["diagnosis"]["stage"] == "not_in_source"
+    assert info["source_fallback"] is False
+    assert info["best_claim_score"] is None
+    assert info["cited_paths"] == []
 
 
 def test_harness_with_agentmem_default_diagnose_writes_summary(
@@ -240,12 +245,12 @@ def test_harness_with_agentmem_default_diagnose_writes_summary(
         for text in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
     ]
     assert line["diagnosis"]["stage"] == "found"
-    assert line["source_fallback"] is False
-    assert line["best_claim_score"] is None
+    assert line["source_fallback"] is True
+    assert isinstance(line["best_claim_score"], float)
     assert line["cited_paths"] == []
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
     assert summary["diagnosis_stages"] == {"found": 1}
-    assert summary["source_fallback_answers"] == 0
+    assert summary["source_fallback_answers"] == 1
 
 
 def test_adapter_holds_no_prompt_of_its_own():

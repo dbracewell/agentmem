@@ -3,8 +3,7 @@
 Each ``reset`` opens a fresh in-memory ``MemoryEngine``, so runs cannot leak into each other.
 Inputs are added as observations dated at their own time; the Gardener runs once after each
 ``ingest`` (nothing runs under the ``disable_gardener`` ablation). A question is answered from
-``engine.search`` by the synthesis model. With ``as_of`` only claims are used: snippets are
-always current text and would show a later fact.
+``engine.answer`` by the synthesis model: claims first, source passages when needed (ADR-0012).
 """
 
 import logging
@@ -49,10 +48,16 @@ class AgentMemSystem:
         self._failed = 0
         self._retrieved: set[str] = set()
         self._last_as_of: datetime | None = None
+        self._fallback = False
+        self._best_score: float | None = None
+        self._cited_paths: list[str] = []
 
     def reset(self) -> None:
         self._retrieved = set()
         self._last_as_of = None
+        self._fallback = False
+        self._best_score = None
+        self._cited_paths = []
         if self._engine is not None:
             self._engine.close()
         self._engine = MemoryEngine.open(
@@ -104,21 +109,28 @@ class AgentMemSystem:
     def answer_with_citations(
         self, question: str, as_of: datetime | None = None
     ) -> Synthesis | None:
-        """The shared synthesizer's answer and the claim ids it cites, or ``None``.
+        """The engine's answer (claims, then source passages if needed) and its citations.
 
-        With ``as_of`` only claims are shown to the model: snippets and community summaries are
-        current text and would show a later fact.
+        The two-pass flow and the ``as_of`` rule for passages live in ``MemoryEngine.answer``.
         """
         engine = self._open()
-        result = engine.search(question, k=self._top_k, as_of=as_of)
+        synthesizer = AnswerSynthesizer(self._router.client(TaskClass.SYNTHESIS))
+        result = engine.answer(question, k=self._top_k, as_of=as_of, synthesizer=synthesizer)
         self._retrieved = {c.claim_id for c in result.claims} | {
             c.version_id for c in result.claims
         }
         self._last_as_of = as_of
-        if as_of is not None:
-            result = result.model_copy(update={"snippets": [], "communities": []})
-        synthesizer = AnswerSynthesizer(self._router.client(TaskClass.SYNTHESIS))
-        return synthesizer.synthesize(question, result)
+        self._fallback = result.source_fallback
+        self._best_score = result.best_claim_score
+        self._cited_paths = list(dict.fromkeys(p.path for p in result.cited_passages))
+        if result.answer is None:
+            return None
+        return Synthesis(
+            result.answer,
+            result.cited_claim_ids,
+            True,
+            [p.chunk_id for p in result.cited_passages],
+        )
 
     def explain(self, gold_answer: str) -> dict[str, Any]:
         """Facts about the last answer for the result line (architecture §11.1).
@@ -127,9 +139,9 @@ class AgentMemSystem:
         reported, so the fallback count never depends on diagnosis.
         """
         info: dict[str, Any] = {
-            "source_fallback": False,
-            "best_claim_score": None,
-            "cited_paths": [],
+            "source_fallback": self._fallback,
+            "best_claim_score": self._best_score,
+            "cited_paths": list(self._cited_paths),
         }
         if self._settings.eval.diagnose:
             diagnosis = diagnose(self._open(), gold_answer, self._retrieved, self._last_as_of)
