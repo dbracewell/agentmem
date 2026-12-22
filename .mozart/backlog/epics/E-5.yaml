@@ -1,0 +1,10 @@
+id: E-5
+title: Retrieval, MCP server and daemon
+description: >
+  Hybrid retrieval (chunk vectors + entity match + claim lookup, fused with RRF) with provenance;
+  the FastMCP stdio server with search_memory, add_observation and inspect_timeline (Pydantic-validated,
+  size-capped inputs, stderr-only logging); agentmem serve running MCP + watcher + Gardener in one
+  process; the query/timeline CLI commands; docs/mcp-setup.md for Claude Code / Claude Desktop.
+  Owns query/retrieval.py, mcp_server.py, docs/. ADR-0005.
+features: [F-11]
+risk: medium

@@ -1,0 +1,150 @@
+id: S-016
+epic: E-12
+title: Source context in the extraction prompt, project-name detection and default_port predicate
+description: |
+  Add extract/context.py (SourceContext, with clean() capping path at 200 and project at 100
+  characters), extend extraction_prompt(text, problems, context=None) in extract/prompts.py with the
+  path and project block and, for code kind, the constants-are-facts instruction, and pass context
+  through extract(chunk, context=None) in extract/extractor.py to every attempt including retries. Add
+  ingest/project.py (project_name, project_for_root) and a single-valued default_port predicate with
+  synonyms in extract/predicates.toml. See architecture §11.2 and ADR-0013.
+acceptance_criteria:
+  - The path and project appear in the extraction prompt and in retry prompts; a project name with newlines or a fake end marker is cleaned and stays inside the context block.
+  - Code kind adds the code instruction and markdown does not; no context gives the prompt as today.
+  - project_name prefers pyproject, then package.json, then Cargo, then the README title; bad TOML or JSON is ignored; project_for_root reads at most 64 KiB per file.
+  - default_port is single-valued, so a later port supersedes an earlier one in a resolve test.
+estimate: 4
+roles:
+  - engineer
+needs:
+  - tester
+  - security_engineer
+depends_on: []
+areas:
+  - src/agentmem/extract/
+  - src/agentmem/ingest/project.py
+  - tests/extract/
+  - tests/ingest/test_project.py
+risk: medium
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-1
+branch: mozart/S-016-source-context-in-the-extraction-prompt
+session:
+  harness: claude-code
+  id: 174542fb-9d85-47eb-b91a-c7ec60555049
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-016
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-22T01:01:22.583Z
+    cycle: 0
+    role: security_engineer
+    agent: security-engineer
+    run: R-000491
+    verdict: pass
+    summary: Completed a static security review of Story S-016 covering prompt injection, sanitization, deserialization, ReDoS, and file handling. No blocking vulnerabilities were found; two low-severity hardening findings were reported.
+    findings:
+      - "LOW — src/agentmem/ingest/project.py:69: TOCTOU race between `path.is_symlink() or not path.is_file()` (line 69) and `path.open(\"rb\")` (line 71). If a concurrent local writer swaps a candidate file for a symlink or FIFO between the check and open, `project_for_root` could read up to 64 KiB from an unintended target or block indefinitely on a FIFO, unlike `src/agentmem/ingest/loaders.py`. Fix: Mirror the safe open pattern from `src/agentmem/ingest/loaders.py`: open with `os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0))` (falling back to `os.path.islink` when `O_NOFOLLOW` is absent), verify `stat.S_ISREG(os.fstat(fd).st_mode)`, and read at most `MAX_FILE_BYTES` via `os.fdopen`."
+      - "LOW — src/agentmem/ingest/project.py:26: `project_name()` and `project_for_root()` return raw untrusted strings (lines 26, 34, 36) that are only `.strip()`ped and can contain control/bidi/newline characters or up to ~64 KiB (for a single-line README heading). `SourceContext.clean()` sanitizes and caps them before they enter the prompt, so there is no current exploit, but future callers that log or display `project_for_root()` directly could emit terminal escapes or oversized values. Fix: Consider cleaning and capping the returned project name with `clean_text()` (or documenting that callers must sanitize the return value before logging, displaying, or placing it into prompts)."
+  - at: 2026-12-22T01:06:28.609Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000492
+    verdict: pass
+    summary: All four S-016 acceptance criteria are met; added and committed the missing default_port resolve test plus edge-case tests for context cleaning, non-code kinds, and project detection (29/29 S-016 tests, ruff, format, and mypy pass).
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Added SourceContext, context-aware extraction_prompt and extract(), ingest/project.py (project_name, project_for_root) and the single default_port predicate, with tests.
+files_changed:
+  - src/agentmem/extract/context.py
+  - src/agentmem/extract/extractor.py
+  - src/agentmem/extract/predicates.toml
+  - src/agentmem/extract/prompts.py
+  - src/agentmem/ingest/project.py
+  - tests/extract/test_context.py
+  - tests/ingest/test_project.py
+merged_sha: 2e31cf8f94d7d9ae962715153489d5fd1e0d91f9
+pr:
+  number: 176
+  url: https://github.com/dbracewell/agentmem/pull/176
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157259228035
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157259209740
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157259228053
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157259209366
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157259228144
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157259209731
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157259227620
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157259209931
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157259228013
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157259209865
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941732107/job/157260316090
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50941727483/job/157260308434
+  review: none
+  head_sha: 2257f27e530e4978c662348002fe0be21b750f92
+  pushed_at: 2026-12-22T01:08:17.779Z
+  ci_failures: 0
+issue:
+  number: 171
+  url: https://github.com/dbracewell/agentmem/issues/171
+  status: done
+  sprint: sprint-02
+history:
+  - at: 2026-12-22T00:55:33.911Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-22T00:56:46.625Z
+    from: ready
+    to: in_progress
+    reason: engineer-1
+  - at: 2026-12-22T01:00:21.785Z
+    from: in_progress
+    to: in_review
+    reason: Added SourceContext, context-aware extraction_prompt and extract(), ingest/project.py (project_name, project_for_root) and the single default_port predicate, with tests.
+  - at: 2026-12-22T01:06:28.614Z
+    from: in_review
+    to: verified
+    reason: tester, security_engineer passed
+  - at: 2026-12-22T01:07:31.495Z
+    from: verified
+    to: merging
+  - at: 2026-12-22T01:11:53.410Z
+    from: merging
+    to: merged
+    reason: "PR #176, merged on the forge"
+  - at: 2026-12-22T01:11:55.593Z
+    from: merged
+    to: done

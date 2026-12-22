@@ -9,12 +9,9 @@ Environment variables name a key with ``__`` between levels, for example
 ``{`` are read as JSON.
 
 An ``agentmem.toml`` picked up from the working directory, without being named by the caller, is
-untrusted (it may come with a cloned repository). It must not set:
-
-- ``api_key_env``;
-- any non-loopback ``base_url`` in a ``[models.*]`` table, with or without an API key;
-- ``models.*.extra_body`` (extra request fields are sent to the endpoint);
-- ``embedding.cache_dir``.
+untrusted (it may come with a cloned repository): it must not set ``api_key_env``, nor set any
+non-loopback ``base_url`` in any ``[models.*]`` table, whether or not an API key is configured,
+nor any ``extra_body`` (extra request fields are sent to the endpoint).
 """
 
 import copy

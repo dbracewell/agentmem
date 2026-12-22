@@ -1,0 +1,190 @@
+id: S-009
+epic: E-10
+title: Verify LongMemEval loader against real files and stream it
+description: |
+  In src/agentmem/eval/datasets/longmemeval.py make `load()` use `iter_json_array` so `islice(limit)`
+  stops reading early on the 2.7 GB `m` file. Check `_item` and `_QUERY_TYPES` against the real
+  oracle, s and m files in git-ignored eval/data/longmemeval/ and fix field names and
+  `question_type` values; an unknown `question_type` raises a `DatasetError` that names it. Update
+  tests/fixtures/eval_memory/ to the real layout with hand-written text only (nothing copied from the
+  dataset). Add tests/eval/realdata/test_longmemeval_real.py (marker `realdata`). See architecture
+  §9.1 and §9.2.
+acceptance_criteria:
+  - Full parse of the real oracle file succeeds and every `question_type` seen is mapped.
+  - "`s` and `m` load with `limit=3`; `m` with `limit=1` peaks under 256 MiB under `tracemalloc`."
+  - An unknown `question_type` raises `DatasetError` naming the value.
+  - Offline loader tests pass against the updated fixtures; real-data tests skip when files are absent.
+  - No dataset content is committed.
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-008
+areas:
+  - src/agentmem/eval/datasets/longmemeval.py
+  - tests/fixtures/eval_memory/
+  - tests/eval/realdata/test_longmemeval_real.py
+  - tests/eval/test_memory_datasets.py
+risk: low
+accepted_risks:
+  - S-010
+follow_ups: []
+status: done
+assignee: engineer-2
+branch: mozart/S-009-verify-longmemeval-loader-against-real-f
+session:
+  harness: claude-code
+  id: fb7c666c-cdbc-40d3-acaf-1f1d84138c65
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-009
+attempts: []
+review_cycles: 1
+reviews:
+  - at: 2026-12-21T21:25:25.489Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000453
+    verdict: fail
+    summary: Reviewed S-009 with pytest, ruff, mypy, and a direct repro. Failed because the real LongMemEval files in eval/data/ were never checked (AC 1, AC 2, and AC 4 fixture update unverified) and DatasetError for unknown question_type is double-wrapped and truncated by except ValueError in _item() (AC 3).
+    findings:
+      - "AC 1 (real oracle full parse and question_type mapping): eval/data/longmemeval/longmemeval_oracle.json is absent inside the worktree and was not verified by the engineer; test_oracle_parses_fully_and_every_question_type_is_mapped skipped during .venv/bin/pytest -v tests/eval/."
+      - "AC 2 (s/m limit=3 and m limit=1 under 256 MiB tracemalloc): eval/data/longmemeval/longmemeval_s_cleaned.json and longmemeval_m_cleaned.json are absent inside the worktree and were not verified; both test_s_and_m_load_three_items cases and test_m_with_limit_one_stays_under_256_mib skipped."
+      - "AC 3 / src/agentmem/eval/datasets/longmemeval.py (_item): DatasetError subclasses ValueError (src/agentmem/eval/datasets/errors.py:20), so raising DatasetError for an unknown question_type inside the try block is caught by except (KeyError, TypeError, ValueError, AttributeError) and re-wrapped via describe(error) with a 200-char limit. Repro with a long path (~160 chars) produced a message with 'brand-new-type' truncated away ('CONTAINS brand-new-type: False'); even on a short path it double-wraps ('record 0 is malformed: DatasetError: ...') and truncates the 'known types:' list."
+      - "AC 4 (offline loader tests pass against updated fixtures): Offline loader tests pass (280 passed, 4 skipped in .venv/bin/pytest -v tests/eval/) and realdata tests skip when files are absent, but tests/fixtures/eval_memory/longmemeval.json was not updated or verified against the real dataset layout."
+  - at: 2026-12-21T21:32:30.548Z
+    cycle: 1
+    role: tester
+    agent: tester
+    run: R-000464
+    verdict: pass
+    summary: Verified S-009 offline and against the real LongMemEval oracle, s_cleaned, and m_cleaned files via a temporary symlink (removed afterwards). All acceptance criteria are met and all tests, lint, format, and mypy checks pass.
+    findings: []
+notes:
+  - at: 2026-12-21T21:25:25.493Z
+    kind: findings
+    text: |-
+      From the tester (tester): Reviewed S-009 with pytest, ruff, mypy, and a direct repro. Failed because the real LongMemEval files in eval/data/ were never checked (AC 1, AC 2, and AC 4 fixture update unverified) and DatasetError for unknown question_type is double-wrapped and truncated by except ValueError in _item() (AC 3).
+      - AC 1 (real oracle full parse and question_type mapping): eval/data/longmemeval/longmemeval_oracle.json is absent inside the worktree and was not verified by the engineer; test_oracle_parses_fully_and_every_question_type_is_mapped skipped during .venv/bin/pytest -v tests/eval/.
+      - AC 2 (s/m limit=3 and m limit=1 under 256 MiB tracemalloc): eval/data/longmemeval/longmemeval_s_cleaned.json and longmemeval_m_cleaned.json are absent inside the worktree and were not verified; both test_s_and_m_load_three_items cases and test_m_with_limit_one_stays_under_256_mib skipped.
+      - AC 3 / src/agentmem/eval/datasets/longmemeval.py (_item): DatasetError subclasses ValueError (src/agentmem/eval/datasets/errors.py:20), so raising DatasetError for an unknown question_type inside the try block is caught by except (KeyError, TypeError, ValueError, AttributeError) and re-wrapped via describe(error) with a 200-char limit. Repro with a long path (~160 chars) produced a message with 'brand-new-type' truncated away ('CONTAINS brand-new-type: False'); even on a short path it double-wraps ('record 0 is malformed: DatasetError: ...') and truncates the 'known types:' list.
+      - AC 4 (offline loader tests pass against updated fixtures): Offline loader tests pass (280 passed, 4 skipped in .venv/bin/pytest -v tests/eval/) and realdata tests skip when files are absent, but tests/fixtures/eval_memory/longmemeval.json was not updated or verified against the real dataset layout.
+    delivered: true
+  - at: 2026-12-21T21:26:14.536Z
+    kind: answer
+    text: |-
+      Q: eval/data/ is not in this worktree and the sandbox cannot read the main checkout. Please run `uv run pytest -q tests/eval/realdata` in the main checkout (or symlink/copy eval/data into the worktree) and report any field-name or question_type differences, so _item, _QUERY_TYPES and tests/fixtures/eval_memory/longmemeval.json can be fixed.
+      A (Scrum Master): I couldn't run `uv run pytest -q tests/eval/realdata`: that directory exists only in your worktree, not in main, and my attempt to run a Python probe was denied. Instead I grepped the real oracle file (500 records) and read the first 700 bytes of the `s` file. Field names match `_item`: question_id, question_type, question, question_date, answer, answer_session_ids, haystack_session_ids, haystack_dates and haystack_sessions, with per-turn role, content and an ignorable has_answer. All six question_type values (knowledge-update, multi-session, single-session-assistant, single-session-preference, single-session-user, temporal-reasoning) are already in _QUERY_TYPES, so no mapping changes are needed. Dates like '2023/05/20 (Sat) 02:21' match _time. I did not check the `m` file or every date. Do the iter_json_array streaming, the unknown-type DatasetError and the hand-written fixtures in the real layout. Write the realdata tests to skip when files are absent. To run them in the worktree, symlink /Users/david/prj/AgentMem/eval/data into it if the sandbox can read those mode-600 files. Otherwise the human runs them; the offline tests and the skip behaviour carry the story.
+    delivered: true
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Streaming load, named unknown-question_type DatasetError (not re-wrapped) and realdata tests are in place. The Scrum Master's grep of the real oracle and s files confirmed field names, all six question_types and the date format, so the hand-written fixture already matches and no mapping changes were needed. I couldn't run the real-data tests here; they skip when the files are absent, and the m-file memory check and full oracle parse still need a local run.
+files_changed:
+  - src/agentmem/eval/datasets/longmemeval.py
+  - tests/eval/realdata/test_longmemeval_real.py
+  - tests/eval/test_memory_datasets.py
+merged_sha: 1a4b15807f57ee7591f984d7f9997f7e367c0bc1
+pr:
+  number: 160
+  url: https://github.com/dbracewell/agentmem/pull/160
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157134059876
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157134036805
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157134060309
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157134037531
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157134060528
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157134037684
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157134060341
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157134037595
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157134060315
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157134037266
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904783142/job/157135394287
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50904776417/job/157135398852
+  review: none
+  head_sha: 43e55bb77e2d85327ab8a778f01b99d15f0a443b
+  pushed_at: 2026-12-21T21:35:55.101Z
+  ci_failures: 0
+issue:
+  number: 150
+  url: https://github.com/dbracewell/agentmem/issues/150
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.936Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T21:20:08.418Z
+    from: ready
+    to: in_progress
+    reason: engineer-1
+  - at: 2026-12-21T21:22:15.784Z
+    from: in_progress
+    to: in_review
+    reason: LongMemEval load() now streams via iter_json_array with early stop; an unknown question_type raises a DatasetError naming it. Offline tests and a realdata test file were added. I could not read the re
+  - at: 2026-12-21T21:25:25.493Z
+    from: in_review
+    to: changes_requested
+    reason: tester failed
+  - at: 2026-12-21T21:25:25.502Z
+    from: changes_requested
+    to: in_progress
+    reason: fix by engineer-2
+  - at: 2026-12-21T21:25:41.642Z
+    from: in_progress
+    to: blocked
+    reason: engineer-2 asked 1 question(s)
+  - at: 2026-12-21T21:26:14.536Z
+    from: blocked
+    to: ready
+    reason: answered by the Scrum Master
+  - at: 2026-12-21T21:26:14.546Z
+    from: ready
+    to: in_progress
+    reason: engineer-2
+  - at: 2026-12-21T21:26:57.527Z
+    from: in_progress
+    to: in_review
+    reason: Streaming load, named unknown-question_type DatasetError (not re-wrapped) and realdata tests are in place. The Scrum Master's grep of the real oracle and s files confirmed field names, all six questio
+  - at: 2026-12-21T21:32:30.557Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-21T21:35:15.843Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T21:39:31.298Z
+    from: merging
+    to: merged
+    reason: "PR #160, merged on the forge"
+  - at: 2026-12-21T21:39:32.711Z
+    from: merged
+    to: done

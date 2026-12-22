@@ -1,0 +1,11 @@
+id: E-8
+title: Evaluation harness and baselines
+description: >
+  agentmem eval BENCH: dataset loaders (LongMemEval, LoCoMo, GraphRAG-Bench, drift corpus) yielding
+  BenchItems, the MemorySystem adapter protocol with the agentmem and hybrid vector RAG (dense + BM25)
+  baselines, metrics (token F1, EM, LLM-judge accuracy by query type, contradiction accuracy,
+  compression ratio, P95 latency, throughput, VRAM probe), configurable judge, and reproducible output
+  (results/*.jsonl, summary.json, manifest.json). The custom Repo & Paper Drift corpus lives in
+  eval/corpora/drift/. Owns eval/.
+features: [F-13, F-14, F-15]
+risk: low

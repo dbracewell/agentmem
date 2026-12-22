@@ -1,0 +1,152 @@
+- id: P-1
+  role: scrum_master
+  text: In each story's areas, list the shared files it is likely to change
+    (llm/base.py, config.py, agentmem.example.toml, tests/conftest.py), then
+    order overlapping stories or accept the risk.
+  reason: S-016 and S-037 both edited llm/base.py without declaring it, and they
+    conflicted at merge.
+  source: R-000046
+  sprint: sprint-01
+  status: approved
+  created: 2026-12-14T23:48:42.876Z
+  decided: 2026-12-15T02:38:36.977Z
+- id: P-2
+  role: scrum_master
+  text: "Treat store/base.py and store/duckdb_store.py as shared files: when
+    several stories add Store methods, put the interface additions in one early
+    story the others depend on, or order the stories."
+  reason: Most of sprint-02's 14 merge conflicts were in these two files.
+  source: R-000132
+  sprint: sprint-02
+  status: approved
+  created: 2026-12-15T11:58:38.149Z
+  decided: 2026-12-15T12:12:46.287Z
+- id: P-3
+  role: engineer
+  text: Before reporting done, run uv run mypy, uv run ruff check . and the
+    story's tests, and fix every finding. Do not rely on the tester to catch
+    type or lint errors.
+  reason: Six review cycles asked for changes, mostly after tester failures.
+  source: R-000132
+  sprint: sprint-02
+  status: approved
+  created: 2026-12-15T11:58:38.149Z
+  decided: 2026-12-15T12:12:47.196Z
+- id: P-4
+  role: engineer
+  text: "For code that fetches URLs, follows redirects, writes paths, watches
+    files or handles secrets, before reporting done check: https-only on every
+    hop, credentials stripped cross-origin, symlinks and '..' rejected, response
+    sizes bounded, errors free of secrets."
+  reason: Five of seven review failures this sprint (S-012, S-044, S-048, S-053
+    twice) were security findings found one cycle at a time.
+  source: R-000195
+  sprint: sprint-01
+  status: approved
+  created: 2026-12-15T21:57:26.884Z
+  decided: 2026-12-15T22:03:56.175Z
+- id: P-5
+  role: engineer
+  text: Before adding Store methods, grep store/base.py for existing ones and run
+    tests/store/ guard tests (UPDATE claims count, signature parity); extend
+    existing methods rather than duplicating.
+  reason: S-057 failed review after overlapping existing Store methods and
+    tripping guard tests.
+  source: R-000195
+  sprint: sprint-01
+  status: approved
+  created: 2026-12-15T21:57:26.884Z
+  decided: 2026-12-15T22:03:56.991Z
+- id: P-6
+  role: scrum_master
+  text: "Treat src/agentmem/cli.py and src/agentmem/engine.py as shared files:
+    when several stories add CLI subcommands or engine hooks, put the scaffold
+    in one early story the others depend on, or order the stories."
+  reason: Sprint-02 had 18 merge conflicts, concentrated in cli.py and engine.py,
+    plus two merge escalations.
+  source: R-000247
+  sprint: sprint-02
+  status: approved
+  created: 2026-12-15T23:43:39.391Z
+  decided: 2026-12-21T17:02:50.801Z
+- id: P-7
+  role: scrum_master
+  text: "Treat engine.py, cli.py, mcp_server.py and gardener/jobs.py as shared
+    files: when several stories change them, put the shared hooks in one early
+    story the others depend on, or order the stories. Split stories that wire
+    settings, engine and CLI together."
+  reason: Sprint-03 had 26 merge conflicts, mostly in these files, and S-059
+    caused the most retries.
+  source: R-000346
+  sprint: sprint-03
+  status: approved
+  created: 2026-12-21T17:00:59.043Z
+  decided: 2026-12-21T17:02:51.873Z
+- id: P-8
+  role: tester
+  text: In worktrees, run .venv/bin/pytest, .venv/bin/ruff and .venv/bin/mypy
+    directly; uv run and git need the sandbox bypassed and fail with false
+    errors inside it. Do not fail a review on those sandbox errors.
+  reason: Sandbox false failures caused repeated 'tester review failed twice'
+    escalations in S-059 and S-068.
+  source: R-000346
+  sprint: sprint-03
+  status: approved
+  created: 2026-12-21T17:00:59.043Z
+  decided: 2026-12-21T17:02:54.097Z
+- id: P-9
+  role: scrum_master
+  text: When a story adds or changes a shared context or factory (such as
+    JobContext), list every call site in the description and add an acceptance
+    criterion that each one is wired.
+  reason: S-071 failed review because gardener() did not get the llm and embedder
+    that run_gardener_once() did.
+  source: R-000391
+  sprint: sprint-04
+  status: pending
+  created: 2026-12-21T19:11:18.034Z
+- id: P-10
+  role: tester
+  text: Sandbox failures from uv, git or tmp_path under .mozart/runs, and
+    real-socket tests that fail with ConnectError, are not story regressions.
+    Report them as environmental and do not request changes.
+  reason: About 15 sandbox learnings this sprint show reviewers rediscovering the
+    same false failures, which P-8 only partly covers.
+  source: R-000391
+  sprint: sprint-04
+  status: pending
+  created: 2026-12-21T19:11:18.034Z
+- id: P-11
+  role: scrum_master
+  text: Put exit-code and error-message contracts in acceptance criteria, naming
+    which errors exit 1 and which exit 2. Make stories whose tests need a new
+    dev dependency depend on the story that adds it.
+  reason: S-081 needed review cycles over unstated exit-code semantics, and S-083
+    failed on the integration branch because S-085's pyyaml dependency was not
+    in its environment.
+  source: R-000416
+  sprint: sprint-05
+  status: pending
+  created: 2026-12-21T20:00:28.853Z
+- id: P-12
+  role: engineer
+  text: Realdata tests need eval/data, which worktrees lack. Write fixture-based
+    tests that pass without it, and ask once, with the exact command, for the
+    symlink or shasum approval. Do not wait on repeated prompts.
+  reason: S-009 to S-012 were blocked or failed review over the missing data and
+    approvals.
+  source: R-000480
+  sprint: sprint-01
+  status: pending
+  created: 2026-12-21T23:59:31.554Z
+- id: P-13
+  role: scrum_master
+  text: For stories that verify against real data files, split fixture-based work
+    from checks that need eval/data, and state in the acceptance criteria which
+    checks run only in the main checkout.
+  reason: S-009 to S-011 failed tester review because realdata tests skipped in
+    worktrees.
+  source: R-000480
+  sprint: sprint-01
+  status: pending
+  created: 2026-12-21T23:59:31.554Z

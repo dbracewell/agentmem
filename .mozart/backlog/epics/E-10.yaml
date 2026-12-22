@@ -1,0 +1,13 @@
+id: E-10
+title: "Real benchmark data: verify and pin"
+description: >
+  Check the LongMemEval, LoCoMo and GraphRAG-Bench (medical, novel) loaders against the real files in
+  git-ignored eval/data/ and fix them, updating the hand-written fixtures to the real layout; add the
+  stdlib streaming reader iter_json_array so LongMemEval m (2.7 GB) loads record by record under
+  --limit; fill the SHA-256 pins and test the check-before-os.replace path with a mocked transport;
+  add realdata tests that skip when the files are absent (bench marker for full-file checks); run
+  agentmem eval end to end per benchmark with a scripted model. Offline only, nothing from the
+  datasets committed. Touches only eval/datasets/ and its tests, so it can run alongside E-11.
+  Architecture §9, ADR-0008.
+features: [F-17]
+risk: low

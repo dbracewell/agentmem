@@ -1,0 +1,42 @@
+id: sprint-01
+stories:
+  - S-001
+  - S-002
+  - S-003
+  - S-004
+  - S-005
+  - S-006
+  - S-007
+  - S-008
+  - S-009
+  - S-010
+  - S-011
+  - S-012
+  - S-013
+waves:
+  - - S-001
+    - S-002
+    - S-008
+  - - S-003
+    - S-004
+    - S-009
+    - S-010
+    - S-011
+  - - S-005
+    - S-012
+  - - S-006
+    - S-007
+    - S-013
+points: 39
+status: done
+started_at: 2026-12-21T20:59:12.701Z
+finished_at: 2026-12-21T23:59:39.759Z
+carried_over: []
+milestone:
+  number: 5
+  url: https://github.com/dbracewell/agentmem/milestone/5
+  state: closed
+promote:
+  number: 168
+  url: https://github.com/dbracewell/agentmem/pull/168
+  state: merged
