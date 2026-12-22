@@ -56,6 +56,10 @@ synonyms = ["has_version", "current_version"]
 cardinality = "single"
 synonyms = ["deadline", "due_on", "has_deadline"]
 
+[default_port]
+cardinality = "single"
+synonyms = ["port", "server_port", "listen_port", "listens_on_port"]
+
 # --- multi --------------------------------------------------------------------
 
 [authored]
