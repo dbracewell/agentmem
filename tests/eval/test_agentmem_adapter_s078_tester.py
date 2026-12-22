@@ -48,14 +48,17 @@ def test_answer_matches_direct_shared_synthesizer_call_on_synthesis_tier(
 ):
     result = _sample_result()
     expected_llm = ScriptedLLM({"answer": "Paris.", "claim_ids": ["claim-1"]})
-    AnswerSynthesizer(expected_llm).synthesize("Where does Alice live?", result)
+    # The engine shows the model claims and summaries only (passages replace snippets).
+    AnswerSynthesizer(expected_llm).synthesize(
+        "Where does Alice live?", result.model_copy(update={"snippets": []})
+    )
 
     synth_llm = ScriptedLLM({"answer": "Paris.", "claim_ids": ["claim-1"]}, model_id="synth")
     other_llm = ScriptedLLM(model_id="other")
     system = AgentMemSystem(Settings(), hashing_embedder, _router(synth_llm, other_llm))
     try:
         engine = system._open()
-        monkeypatch.setattr(engine, "search", lambda *args, **kwargs: result)
+        monkeypatch.setattr(engine, "_search", lambda *args, **kwargs: result)
         answer = system.answer("Where does Alice live?")
     finally:
         system.close()
@@ -74,14 +77,15 @@ def test_as_of_strips_both_snippets_and_communities_before_synthesis(hashing_emb
     system = AgentMemSystem(Settings(), hashing_embedder, _router(synth_llm))
     try:
         engine = system._open()
-        monkeypatch.setattr(engine, "search", lambda *args, **kwargs: result)
+        monkeypatch.setattr(engine, "_search", lambda *args, **kwargs: _sample_result())
         system.answer("Where does Alice live?")
         system.answer("Where did Alice live?", as_of=AS_OF)
     finally:
         system.close()
 
     current_prompt, as_of_prompt = synth_llm.prompts
-    assert "Alice moved to Berlin." in current_prompt
+    assert result.snippets  # snippets are never shown: passages replace them
+    assert "Alice moved to Berlin." not in current_prompt
     assert "Alice now lives in Berlin." in current_prompt
     assert "Alice moved to Berlin." not in as_of_prompt
     assert "Alice now lives in Berlin." not in as_of_prompt
@@ -96,7 +100,7 @@ def test_answer_with_citations_handles_empty_store_and_llm_error(hashing_embedde
         assert synth_llm.calls == []
 
         engine = system._open()
-        monkeypatch.setattr(engine, "search", lambda *args, **kwargs: _sample_result())
+        monkeypatch.setattr(engine, "_search", lambda *args, **kwargs: _sample_result())
         assert system.answer_with_citations("Where does Alice live?") is None
         assert len(synth_llm.calls) == 1
 

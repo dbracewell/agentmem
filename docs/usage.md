@@ -18,6 +18,7 @@ Global flags go **before** the command.
 | `--disable-gardener` | Run no Gardener jobs (ablation). |
 | `--overwrite-only` | Ablation: resolve contradictions by overwriting the old claim row, keeping no history. |
 | `--tiering-mode {all-small,tiered,frontier-only}` | Ablation: which models serve which tasks. Default: `all-small`. |
+| `--source-fallback {auto,always,off}` | Ablation: let the answer step read source passages when claims are not enough (`auto`, default), always, or never (claims only). See [ablations.md](ablations.md). |
 | `-v`, `--verbose` | Log more to stderr. Repeat for more. |
 | `--version` | Print the version. |
 | `-h`, `--help` | Show help; works on every command too. |
@@ -106,9 +107,14 @@ Searches the memory and prints answer, snippets and claims.
 |---|---|
 | `--as-of ISO` | Claims valid at this time (valid time). |
 | `--known-at ISO` | Only what was recorded by this time (transaction time). |
-| `--debug` | Print the query type and route. |
+| `--debug` | Print the query type and route, whether source passages were used (`source_fallback`) and the best claim score (`best_claim_score`). |
 
 `ISO` is an ISO 8601 date or datetime; without a zone it is UTC.
+
+With a synthesis model, the answer is built from claims first. Source passages (with path and
+date, newest file version only) are added when no claim matches well or the model says it cannot
+answer; the sources it cites are printed as `cited sources`. Control this with `--source-fallback`
+and the `[query]` keys below.
 
 ```bash
 agentmem query "Where does Alice work?"
@@ -151,6 +157,8 @@ db_path = ".agentmem/memory.duckdb"
 [[sources]]
 path = "~/notes"
 kind = "markdown"          # markdown | pdf | code | text; omit for every supported type
+# project = "My Project"   # the project name the extractor sees with each file's path; unset:
+#                          # pyproject.toml / package.json / Cargo.toml / README title, else the directory name
 
 [embedding]
 provider = "fastembed"     # or "hashing" (no model download)
@@ -187,6 +195,11 @@ archive_below = 0.15
 disable_gardener = false
 overwrite_only = false
 tiering_mode = "all-small"   # all-small | tiered | frontier-only
+source_fallback = "auto"     # auto | always | off
+
+[query]
+fallback_min_claim_score = 0.6   # auto: add source passages below this best claim score (0..1)
+fallback_max_passages = 5        # at most this many source passages (1..20)
 ```
 
 ## Reasoning models and a single local server
