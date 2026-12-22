@@ -1,0 +1,12 @@
+# Development data of the research comparison (architecture §13.8, ADR-0019 §5).
+#
+# `agentmem eval` asks every other LoCoMo or LongMemEval question only with --held-out.
+# Add any conversation that someone has already tuned on.
+
+[locomo]
+# The first three conversations in the file, so not chosen by result.
+development = ["conv-26", "conv-30", "conv-41"]
+
+[longmemeval]
+# All of LongMemEval is held out.
+development = []

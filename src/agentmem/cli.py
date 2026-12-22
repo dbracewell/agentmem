@@ -27,7 +27,7 @@ from agentmem.config import (
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
 from agentmem.eval import commands as eval_commands
-from agentmem.eval import harness
+from agentmem.eval import harness, selection
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
 from agentmem.gardener.dedup import MergeError
@@ -126,6 +126,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", dest="eval_config", metavar="CFG", help="config file (as the global --config)"
     )
     evaluate.add_argument("--limit", type=int, metavar="N", help="process at most N items")
+    evaluate.add_argument(
+        "--group",
+        action="append",
+        metavar="ID",
+        help="only the questions of this group, such as a LoCoMo conversation (repeatable)",
+    )
+    evaluate.add_argument(
+        "--sample", type=int, metavar="N", help="N questions chosen by a seeded hash of their ids"
+    )
+    evaluate.add_argument(
+        "--seed", type=int, metavar="S", help="seed for --sample (default: seed in the config)"
+    )
+    evaluate.add_argument(
+        "--split",
+        choices=selection.SPLITS,
+        help=f"only one side of {selection.SPLITS_PATH} (locomo, longmemeval)",
+    )
+    evaluate.add_argument(
+        "--held-out", action="store_true", help="allow the run to ask held-out questions"
+    )
     evaluate.add_argument(
         "--out", metavar="DIR", help=f"output directory (default: {harness.DEFAULT_OUT}/BENCH)"
     )
@@ -323,12 +343,41 @@ def _eval(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     try:
-        items = harness.load_items(args.benchmark, data, args.limit)
+        seed = settings.seed if args.seed is None else args.seed
+        groups = sorted(set(args.group or ()))
+        # Everything that can be refused is refused here, before any model is set up.
+        chosen = selection.prepare(
+            lambda limit: harness.load_items(args.benchmark, data, limit),
+            args.benchmark,
+            groups=groups,
+            sample=args.sample,
+            seed=seed,
+            limit=args.limit,
+            split=args.split,
+            allow_held_out=args.held_out,
+        )
         system = harness.create_system(settings)
         judge = harness.create_judge(settings)
         result = harness.run_benchmark(
-            args.benchmark, items, system, judge, settings, out, limit=args.limit
+            args.benchmark,
+            chosen.items,
+            system,
+            judge,
+            settings,
+            out,
+            limit=args.limit,
+            selection={
+                "groups": groups or None,
+                "sample": args.sample,
+                "seed": None if args.sample is None else seed,
+                "split": args.split,
+                "limit": args.limit,
+            },
+            held_out=chosen.held_out,
         )
+    except selection.SelectionError as error:
+        _error(str(error))
+        return 2
     except (DatasetError, ErrorsDatasetError) as error:
         hint = harness.DOWNLOAD_HINTS.get(args.benchmark)
         _error(f"{error}. {hint}" if hint else str(error))
