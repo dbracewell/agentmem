@@ -341,7 +341,9 @@ def _eval(args: argparse.Namespace) -> int:
     extraction_failed = summary.get("extraction_failed", 0)
     failed_note = (
         f", extraction_failed {extraction_failed}"
-        if isinstance(extraction_failed, int) and extraction_failed > 0
+        if isinstance(extraction_failed, int)
+        and not isinstance(extraction_failed, bool)
+        and extraction_failed > 0
         else ""
     )
     print(
