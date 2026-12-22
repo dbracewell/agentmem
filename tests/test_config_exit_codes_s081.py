@@ -43,15 +43,19 @@ def test_mcp_main_unexpected_error_names_only_the_class(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exit_info:
         mcp_server.main()
     assert exit_info.value.code == 1
-    err = capsys.readouterr().err
-    assert "ValueError" in err
-    assert "secret-key" not in err
-    assert len(err.strip().splitlines()) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == "agentmem: error: ValueError"
+    assert "secret-key" not in captured.err
 
 
 @pytest.mark.parametrize(
     ("error", "code"),
-    [(ConfigError("bad \x1b[31m path\n\u202e x"), 2), (StoreError("db \x1b[2J locked"), 1)],
+    [
+        (ConfigError("bad \x1b[31m path\n\u202e x"), 2),
+        (StoreError("db \x1b[2J locked"), 1),
+        (OSError("disk \x1b[2J full"), 1),
+    ],
 )
 def test_mcp_main_sanitizes_control_characters(monkeypatch, capsys, error, code):
     def boom(*args, **kwargs):
