@@ -119,6 +119,20 @@ def test_endpoint_lines_go_to_stderr_before_the_run(offline, tmp_path, capsys):
         assert secret not in (out / "manifest.json").read_text()
 
 
+def test_final_line_ignores_bool_extraction_failed(offline, tmp_path, config, monkeypatch, capsys):
+    real = harness.run_benchmark
+
+    def run(*args, **kwargs):
+        result = real(*args, **kwargs)
+        result.summary["extraction_failed"] = True
+        return result
+
+    monkeypatch.setattr(harness, "run_benchmark", run)
+    args = ["eval", "longmemeval", "--config", str(config), "--data", str(FIXTURE)]
+    assert main([*args, "--limit", "1", "--out", str(tmp_path / "o")]) == 0
+    assert "extraction_failed" not in capsys.readouterr().out
+
+
 def test_final_line_shows_extraction_failed_only_when_positive(
     offline, tmp_path, config, monkeypatch, capsys
 ):

@@ -199,8 +199,9 @@ class MemoryEngine:
         except Exception:
             try:
                 engine._close_owned()
-            except Exception:
-                logger.exception("closing the model router failed")
+            except Exception as close_error:
+                # No message or traceback: HTTP client errors can carry secrets.
+                logger.error("closing the model router failed: %s", type(close_error).__name__)
             finally:
                 store.close()
             raise

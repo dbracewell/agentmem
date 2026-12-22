@@ -35,6 +35,20 @@ def test_mcp_main_invalid_config_exits_2(tmp_path, monkeypatch, capsys):
     assert len(err.strip().splitlines()) == 1
 
 
+def test_mcp_main_unexpected_error_names_only_the_class(monkeypatch, capsys):
+    def boom(*args, **kwargs):
+        raise ValueError("secret-key")
+
+    monkeypatch.setattr("agentmem.config.load_settings", boom)
+    with pytest.raises(SystemExit) as exit_info:
+        mcp_server.main()
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "ValueError" in err
+    assert "secret-key" not in err
+    assert len(err.strip().splitlines()) == 1
+
+
 @pytest.mark.parametrize(
     ("error", "code"),
     [(ConfigError("bad \x1b[31m path\n\u202e x"), 2), (StoreError("db \x1b[2J locked"), 1)],
