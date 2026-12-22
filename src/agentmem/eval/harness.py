@@ -125,11 +125,15 @@ def run_benchmark(
     *,
     limit: int | None = None,
     system_name: str | None = None,
+    selection: Mapping[str, Any] | None = None,
+    held_out: bool | None = None,
 ) -> RunResult:
     """Run ``items`` (at most ``limit``) through ``system`` and write the results into ``out``.
 
     Consecutive items with one ``group`` share one reset and ingest; an item without a group gets
-    its own. Items of one group with different inputs raise ``EvalError``.
+    its own. Items of one group with different inputs raise ``EvalError``. ``selection`` and
+    ``held_out`` say how ``items`` were chosen (``agentmem.eval.selection``) and are recorded in
+    the manifest.
     """
     if limit is not None and limit < 0:
         raise ValueError("limit must not be negative")
@@ -146,6 +150,8 @@ def run_benchmark(
         "benchmark": benchmark,
         "system": system_name or settings.eval.system,
         "limit": limit,
+        "selection": None if selection is None else dict(selection),
+        "held_out": held_out,
         "status": "running",
         "started_at": started.isoformat(),
         "seconds": None,

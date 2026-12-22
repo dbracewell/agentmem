@@ -71,6 +71,8 @@ def test_eval_runs_on_real_data(
             "2",
             "--out",
             str(out),
+            # All of LongMemEval is held out; the two LoCoMo questions are development data.
+            *(["--held-out"] if benchmark == "longmemeval" else []),
         ]
     )
 
