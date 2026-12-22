@@ -2,9 +2,11 @@
 
 import argparse
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
-from agentmem.eval import human_check
+from agentmem.eval import compare, human_check
+from agentmem.eval.runs import RunDir, write_json
 
 
 def add_commands(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -22,6 +24,25 @@ def add_commands(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     agree.add_argument("directory", metavar="DIR", help="directory written by eval-sample")
     agree.set_defaults(run=_agreement)
+    versus = subparsers.add_parser(
+        "eval-compare", help="compare finished runs question by question"
+    )
+    versus.add_argument("base", metavar="BASE", help="run directory to compare against")
+    versus.add_argument("runs", nargs="+", metavar="RUN", help="run directory")
+    versus.add_argument("--json", metavar="FILE", help="also write the comparison as JSON")
+    versus.set_defaults(run=_compare)
+
+
+def _compare(args: argparse.Namespace) -> int:
+    try:
+        result = compare.compare(RunDir(Path(args.base)), [RunDir(Path(run)) for run in args.runs])
+    except compare.CompareError as error:
+        print(f"agentmem: error: {_printable(error)}", file=sys.stderr)
+        return 2 if isinstance(error, compare.RefusedError) else 1
+    if args.json:
+        write_json(Path(args.json), asdict(result))
+    print(compare.render_markdown(result))
+    return 0
 
 
 def _sample(args: argparse.Namespace) -> int:
