@@ -3,7 +3,9 @@
 A run writes a run directory (``agentmem.eval.runs``): the result lines and the ingests as it
 goes, the manifest at the start and the end, and the summary computed from those files. A failure
 on one item is recorded in its line and the run continues. A judge failure only leaves the answer
-without a verdict (``agentmem.eval.judging``), and a run without a judge gives none.
+without a verdict (``agentmem.eval.judging``), and a run without a judge gives none. When a
+remote judge may not be called any more, the other questions are still answered and the run is
+left ``incomplete``.
 
 A directory that already holds a run is left alone unless the new run resumes or overwrites it
 (ADR-0016 §4-5). A resumed run keeps the answered questions and asks the others again.
@@ -30,7 +32,15 @@ from agentmem.eval.baselines.vector_rag import VectorRAG
 from agentmem.eval.datasets import _common, drift, graphrag_bench, locomo, longmemeval
 from agentmem.eval.datasets.errors import clean
 from agentmem.eval.judge import create_judge
-from agentmem.eval.judging import Judge, judge_identity, judge_lines
+from agentmem.eval.judging import (
+    Budget,
+    Judge,
+    JudgingStopped,
+    judge_budget,
+    judge_identity,
+    judge_lines,
+    mark_judging_stopped,
+)
 from agentmem.eval.runs import RunDir
 from agentmem.eval.selection import ItemHasher, Question, identify, questions_hash
 from agentmem.eval.summary import summarize
@@ -113,11 +123,31 @@ def create_system(settings: Settings) -> MemorySystem:
 class RunResult:
     out: Path
     summary: dict[str, Any]
+    judging_stopped: JudgingStopped | None = None
 
 
 def default_out(benchmark: str, system: str) -> Path:
     """A new directory for each run, named after what runs and when."""
     return DEFAULT_OUT / f"{benchmark}-{system}-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
+
+
+@dataclass
+class _Judging:
+    """The judge of a run, and why it is no longer called, if so."""
+
+    judge: Judge
+    budget: Budget | None
+    run: str
+    stopped: JudgingStopped | None = None
+
+    def grade(self, line: dict[str, Any]) -> None:
+        if self.stopped is not None:
+            return
+        try:
+            judge_lines(self.judge, [line], budget=self.budget, run=self.run)
+        except JudgingStopped as stop:
+            logger.warning("%s; the other answers are not judged", stop)
+            self.stopped = stop
 
 
 @dataclass(frozen=True)
@@ -273,6 +303,9 @@ def run_benchmark(
     ``RunRefused`` unless ``resume`` or ``overwrite`` is set. Without a ``judge`` the answers
     get no verdict; so do those of a resumed run whose verdicts are from another judge, as one
     run never holds two judges' verdicts.
+
+    A remote judge needs ``eval.judge_token_limit`` (``JudgingError``, before anything is
+    written). If judging stops, ``judging_stopped`` of the result says why.
     """
     if limit is not None and limit < 0:
         raise ValueError("limit must not be negative")
@@ -301,6 +334,7 @@ def run_benchmark(
     if judge is not None and earlier is not None and earlier.judged_by_another(settings):
         logger.warning("the run has verdicts from another judge; new answers are not judged")
         judge = None
+    judging = None if judge is None else _Judging(judge, judge_budget(settings), str(out))
 
     run = RunDir(out)
     manifest: dict[str, Any] = {
@@ -332,13 +366,16 @@ def run_benchmark(
 
     try:
         kept = {} if earlier is None else earlier.lines
-        _run_items(run, benchmark, capped, system, judge, kept)
+        _run_items(run, benchmark, capped, system, judging, kept)
         run.order_results()
         manifest.update(
             status="complete",
             seconds=seconds(),
             vram_mib=metrics.probe_vram(),
         )
+        stopped = None if judging is None else judging.stopped
+        if stopped is not None:
+            mark_judging_stopped(manifest)
         run.write_manifest(manifest)
     except BaseException:
         manifest.update(status="incomplete", seconds=seconds())
@@ -350,7 +387,7 @@ def run_benchmark(
         raise
     summary = summarize(run)
     run.write_summary(summary)
-    return RunResult(out, summary)
+    return RunResult(out, summary, stopped)
 
 
 def _keep_judge(manifest: dict[str, Any], earlier: Mapping[str, Any]) -> None:
@@ -366,7 +403,7 @@ def _run_items(
     benchmark: str,
     items: Iterable[BenchItem],
     system: MemorySystem,
-    judge: Judge | None,
+    judging: _Judging | None,
     kept: Mapping[int, Mapping[str, Any]],
 ) -> None:
     """Answer ``items`` in order, writing each line and each ingest into ``run`` as it happens.
@@ -404,7 +441,7 @@ def _run_items(
             "category": item.category,
             "attempts": 1 if earlier is None else earlier.get("attempts", 1) + 1,
         }
-        line = _run_item(item, identity, system, judge, failure)
+        line = _run_item(item, identity, system, judging, failure)
         if earlier is None:
             run.append_result(line)
         else:
@@ -502,7 +539,7 @@ def _run_item(
     item: BenchItem,
     identity: Mapping[str, Any],
     system: MemorySystem,
-    judge: Judge | None,
+    judging: _Judging | None,
     failure: Exception | None,
 ) -> dict[str, Any]:
     line: dict[str, Any] = {
@@ -548,8 +585,8 @@ def _run_item(
             error=_describe(error),
         )
     else:
-        if judge is not None:
-            judge_lines(judge, [line])
+        if judging is not None:
+            judging.grade(line)
     return line
 
 

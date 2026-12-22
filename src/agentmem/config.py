@@ -336,6 +336,8 @@ class EvalSettings(Section):
     """Report why each item was missed (ADR-0014); a store scan per item, no model call."""
     top_k: Annotated[int, Field(ge=1, le=100)] | None = None
     """Retrieval depth of every system (ADR-0019); unset keeps each system's own default."""
+    judge_token_limit: PositiveInt | None = None
+    """Total tokens a judge on another machine may use, over all runs (ADR-0017 §4)."""
 
 
 class TieringMode(StrEnum):

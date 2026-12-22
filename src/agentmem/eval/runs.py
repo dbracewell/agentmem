@@ -179,6 +179,27 @@ def _open_read(path: Path) -> IO[bytes]:
         raise
 
 
+def read_whole_lines(path: Path) -> list[bytes]:
+    """The lines of a file in which a cut-off last line is an error (``ValueError``)."""
+    with _open_read(path) as file:
+        data = file.read()
+    if data and not data.endswith(b"\n"):
+        raise ValueError("the last line is incomplete")
+    return data.split(b"\n")[:-1]
+
+
+def append_line(path: Path, record: Mapping[str, Any] | None) -> None:
+    """Append ``record`` as a JSON line, never through a symbolic link.
+
+    ``None`` appends nothing: it only checks that the file can be written, creating it if needed.
+    """
+    if record is None:
+        with _open_private(path, os.O_APPEND):
+            pass
+    else:
+        _append(path, record)
+
+
 def _read_lines(path: Path) -> list[str]:
     """The complete lines of a JSON Lines file; a line cut off by a crash is left out."""
     with _open_read(path) as file:

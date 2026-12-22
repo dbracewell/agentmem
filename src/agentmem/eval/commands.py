@@ -86,6 +86,17 @@ def _judge(args: argparse.Namespace) -> int:
             seed=settings.seed if args.seed is None else args.seed,
             rejudge=args.rejudge,
         )
+    except judging.JudgingStopped as stop:
+        if stop.nothing_changed:
+            hint = "nothing was changed; run the same command again"
+        else:
+            _print_tally(stop.tally)
+            hint = (
+                "the answers are saved; run agentmem eval-judge with the same runs and config, "
+                "without --rejudge"
+            )
+        print(f"agentmem: error: {_printable(stop)}. Then: {hint}", file=sys.stderr)
+        return 1
     except judging.JudgingError as error:
         print(f"agentmem: error: {_printable(error)}", file=sys.stderr)
         return 2 if isinstance(error, judging.JudgingRefused) else 1
@@ -95,9 +106,13 @@ def _judge(args: argparse.Namespace) -> int:
     finally:
         for judge in created:
             _close_quietly(judge)
+    _print_tally(tally)
+    return 0
+
+
+def _print_tally(tally: judging.Tally) -> None:
     print(f"graded {tally.graded} answer(s), judge_errors {tally.errors}")
     _print_tokens(tally)
-    return 0
 
 
 def _print_tokens(tally: judging.Tally) -> None:
