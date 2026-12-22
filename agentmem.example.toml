@@ -96,6 +96,11 @@ archive_below = 0.15
 disable_gardener = false
 overwrite_only = false
 tiering_mode = "all-small" # all-small | tiered | frontier-only
+source_fallback = "auto" # auto | always | off: source passages in the answer step
+
+[query]
+fallback_min_claim_score = 0.6 # auto: add source passages below this best claim score (0..1)
+fallback_max_passages = 5 # at most this many source passages (1..20)
 
 [eval]
 system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks

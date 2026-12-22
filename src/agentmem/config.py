@@ -296,6 +296,14 @@ class AblationSettings(Section):
     disable_gardener: bool = False
     overwrite_only: bool = False
     tiering_mode: TieringMode = TieringMode.ALL_SMALL
+    source_fallback: Literal["auto", "always", "off"] = "auto"
+    """Whether the answer step also sees source passages (ADR-0012)."""
+
+
+class QuerySettings(Section):
+    fallback_min_claim_score: Fraction = 0.6
+    """In ``auto`` mode, passages are added when no claim scores at least this."""
+    fallback_max_passages: Annotated[int, Field(ge=1, le=20)] = 5
 
 
 class Settings(Section):
@@ -311,6 +319,7 @@ class Settings(Section):
     gardener: GardenerSettings = Field(default_factory=GardenerSettings)
     decay: DecaySettings = Field(default_factory=DecaySettings)
     ablation: AblationSettings = Field(default_factory=AblationSettings)
+    query: QuerySettings = Field(default_factory=QuerySettings)
     eval: EvalSettings = Field(default_factory=EvalSettings)
 
     _config_path: Path | None = PrivateAttr(default=None)
