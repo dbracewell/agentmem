@@ -117,3 +117,13 @@ def test_source_fallback_flag_reaches_the_eval_manifest_flags(tmp_path, monkeypa
     assert main([*argv, "--data", str(data), "--limit", "1", "--out", str(out)]) == 0
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["flags"]["source_fallback"] == "off"
+
+
+def test_source_fallback_env_is_honoured_and_overridden_by_flag(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTMEM_ABLATION__SOURCE_FALLBACK", "always")
+    env_only = cli._load(parse("--config", config(tmp_path), "garden"))
+    assert env_only.ablation.source_fallback == "always"
+    overridden = cli._load(
+        parse("--config", config(tmp_path), "--source-fallback", "off", "garden")
+    )
+    assert overridden.ablation.source_fallback == "off"

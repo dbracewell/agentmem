@@ -213,7 +213,11 @@ def test_explain_tracks_last_as_of_and_clears_on_reset(system, llm):
     assert system.explain("Berlin")["diagnosis"]["stage"] == "contradiction"
 
     system.reset()
-    assert system.explain("Paris")["diagnosis"]["stage"] == "not_in_source"
+    info = system.explain("Paris")
+    assert info["diagnosis"]["stage"] == "not_in_source"
+    assert info["source_fallback"] is False
+    assert info["best_claim_score"] is None
+    assert info["cited_paths"] == []
 
 
 def test_harness_with_agentmem_default_diagnose_writes_summary(

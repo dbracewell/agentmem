@@ -161,3 +161,67 @@ def test_answer_validates_like_search(hashing_embedder):
     with MemoryEngine.open(Settings(db_path=":memory:"), embedder=hashing_embedder) as engine:
         with pytest.raises(ValueError):
             engine.answer("q", k=0)
+
+
+def test_auto_with_no_claims_calls_once_with_passages(hashing_embedder):
+    extraction = ScriptedLLM({"claims": []}, model_id="extract")
+    router = ModelRouter(small={task: extraction for task in TaskClass})
+    synthesis = ScriptedLLM(reply("Port is 9200."))
+    settings = Settings(db_path=":memory:", ablation={"source_fallback": "auto"})
+    with MemoryEngine.open(
+        settings, embedder=hashing_embedder, router=router, synthesis_llm=synthesis
+    ) as engine:
+        engine.add_observation(
+            "DEFAULT_PORT = 9200",
+            source="repo/serve.py",
+            metadata={"path": "repo/serve.py"},
+        )
+        result = engine.answer("What is the default port?")
+    assert len(synthesis.calls) == 1
+    assert SOURCES in synthesis.prompts[0]
+    assert "repo/serve.py" in synthesis.prompts[0]
+    assert result.source_fallback is True
+    assert result.best_claim_score is None
+    assert result.answer == "Port is 9200."
+
+
+def test_auto_keeps_first_answer_when_no_passages_exist(hashing_embedder, monkeypatch):
+    llm = ScriptedLLM(reply("unsure", answerable=False))
+    with open_engine(hashing_embedder, "auto", llm) as engine:
+        monkeypatch.setattr(engine._fallback, "passages", lambda *args, **kwargs: [])
+        result = engine.answer(MATCHING)
+    assert len(llm.calls) == 1
+    assert result.answer == "unsure"
+    assert result.source_fallback is False
+
+
+def test_auto_respects_as_of_for_source_passages(hashing_embedder):
+    from datetime import UTC, datetime
+
+    t_old = datetime(2025, 1, 1, tzinfo=UTC)
+    t_mid = datetime(2025, 3, 1, tzinfo=UTC)
+    t_new = datetime(2025, 6, 1, tzinfo=UTC)
+    extraction = ScriptedLLM({"claims": []}, {"claims": []}, model_id="extract")
+    router = ModelRouter(small={task: extraction for task in TaskClass})
+    synthesis = ScriptedLLM(reply("8710"))
+    settings = Settings(db_path=":memory:", ablation={"source_fallback": "auto"})
+    with MemoryEngine.open(
+        settings, embedder=hashing_embedder, router=router, synthesis_llm=synthesis
+    ) as engine:
+        engine.add_observation(
+            "DEFAULT_PORT = 8710",
+            source="repo/serve.py",
+            observed_at=t_old,
+            metadata={"path": "repo/serve.py"},
+        )
+        engine.add_observation(
+            "DEFAULT_PORT = 9200",
+            source="repo/serve.py",
+            observed_at=t_new,
+            metadata={"path": "repo/serve.py"},
+        )
+        result = engine.answer("What is the default port?", as_of=t_mid)
+    assert len(synthesis.calls) == 1
+    assert "8710" in synthesis.prompts[0]
+    assert "9200" not in synthesis.prompts[0]
+    assert result.source_fallback is True
