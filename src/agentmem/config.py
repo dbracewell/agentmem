@@ -10,9 +10,11 @@ Environment variables name a key with ``__`` between levels, for example
 
 An ``agentmem.toml`` picked up from the working directory, without being named by the caller, is
 untrusted (it may come with a cloned repository): it must not set ``api_key_env``, nor set any
-non-loopback ``base_url`` in any ``[models.*]`` table, whether or not an API key is configured.
+non-loopback ``base_url`` in any ``[models.*]`` table, whether or not an API key is configured,
+nor any ``extra_body`` (extra request fields are sent to the endpoint).
 """
 
+import copy
 import functools
 import hashlib
 import json
@@ -171,9 +173,11 @@ class ModelSettings(Section):
     @field_validator("extra_body")
     @classmethod
     def _check_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
-        reserved = sorted(set(value) & _RESERVED_BODY_KEYS)
+        reserved = sorted(str(k) for k in value if str(k).strip().lower() in RESERVED_BODY_KEYS)
         if reserved:
             raise ValueError(f"must not set the reserved keys: {', '.join(reserved)}")
+        if _depth_exceeds(value, _MAX_EXTRA_BODY_DEPTH):
+            raise ValueError(f"must be nested at most {_MAX_EXTRA_BODY_DEPTH} levels deep")
         try:
             size = len(json.dumps(value, allow_nan=False).encode("utf-8"))
         except (TypeError, ValueError):
@@ -183,19 +187,40 @@ class ModelSettings(Section):
         return value
 
 
-_RESERVED_BODY_KEYS = frozenset(
+RESERVED_BODY_KEYS = frozenset(
     {"model", "messages", "max_tokens", "temperature", "response_format", "stream"}
 )
 _MAX_EXTRA_BODY_BYTES = 8 * 1024
+_MAX_EXTRA_BODY_DEPTH = 32
+_MAX_MERGE_DEPTH = 64
 _INHERITING_TABLES = ("gardener", "synthesis", "judge", "frontier")
 _CREDENTIAL_KEYS = ("api_key", "api_key_env")
+# Settings that belong to one endpoint, like credentials.
+_ENDPOINT_KEYS = (*_CREDENTIAL_KEYS, "extra_body")
+
+
+def _depth_exceeds(value: Any, limit: int) -> bool:
+    """True if ``value`` nests dicts or lists deeper than ``limit`` (iterative)."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, Mapping):
+            children: Any = item.values()
+        elif isinstance(item, list | tuple):
+            children = item
+        else:
+            continue
+        if depth > limit:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def _inherit(base: Mapping[str, Any], own: Mapping[str, Any]) -> dict[str, Any]:
-    """``own`` over ``base``; credentials are not sent to a different ``base_url``."""
+    """``own`` over ``base``; endpoint-specific keys are not sent to a different ``base_url``."""
     if "base_url" in own and own["base_url"] != base.get("base_url"):
-        base = {k: v for k, v in base.items() if k not in _CREDENTIAL_KEYS}
-    return _merge(base, own)
+        base = {k: v for k, v in base.items() if k not in _ENDPOINT_KEYS}
+    return _merge(copy.deepcopy(dict(base)), own)
 
 
 class ModelsSettings(Section):
@@ -212,7 +237,7 @@ class ModelsSettings(Section):
             own = data.get(name)
             if own is None and name not in data:
                 if name != "frontier":
-                    merged[name] = dict(extraction)
+                    merged[name] = copy.deepcopy(dict(extraction))
             elif isinstance(own, Mapping):
                 # frontier names its own model: the small one must not stand in for it.
                 if name != "frontier" or "model" in own:
@@ -536,6 +561,8 @@ def _check_implicit_file(
             continue
         if "api_key_env" in table:
             problems.append(f"  models.{name}.api_key_env is set")
+        if "extra_body" in table:
+            problems.append(f"  models.{name}.extra_body is set")
         model: ModelSettings | None = getattr(settings.models, name, None)
         replaced = "base_url" in _table(_table(above, "models"), name)
         if model is None or "base_url" not in table or replaced:
@@ -585,28 +612,34 @@ def _from_env(env: Mapping[str, str]) -> dict[str, Any]:
                 value = json.loads(value)
             except json.JSONDecodeError as error:
                 raise ConfigError(f"{name} is not valid JSON: {error}") from None
+            except RecursionError:
+                raise ConfigError(f"{name} is nested too deeply") from None
         for key in reversed(name.removeprefix(ENV_PREFIX).lower().split("__")):
             value = {key: value}
         data = _merge(data, value)
     return data
 
 
-def _merge(base: Mapping[str, Any], top: Mapping[str, Any]) -> dict[str, Any]:
+def _merge(base: Mapping[str, Any], top: Mapping[str, Any], _depth: int = 0) -> dict[str, Any]:
+    if _depth > _MAX_MERGE_DEPTH:
+        raise ConfigError("settings are nested too deeply")
     merged = dict(base)
     for key, value in top.items():
         if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
-            merged[key] = _merge(merged[key], value)
+            merged[key] = _merge(merged[key], value, _depth + 1)
         else:
             merged[key] = value
     return merged
 
 
-def _drop_none(data: Mapping[str, Any]) -> dict[str, Any]:
+def _drop_none(data: Mapping[str, Any], _depth: int = 0) -> dict[str, Any]:
     """Remove ``None`` values, and any table that only held ``None`` values."""
+    if _depth > _MAX_MERGE_DEPTH:
+        raise ConfigError("settings are nested too deeply")
     kept: dict[str, Any] = {}
     for key, value in data.items():
         if isinstance(value, Mapping) and value:
-            value = _drop_none(value) or None
+            value = _drop_none(value, _depth + 1) or None
         if value is not None:
             kept[key] = value
     return kept
