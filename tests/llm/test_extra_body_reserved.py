@@ -39,3 +39,34 @@ def test_reserved_extra_body_keys_never_reach_the_request():
     assert body["max_tokens"] == settings.max_tokens
     for key in ("Model", " MESSAGES", "stream", "response_format"):
         assert key not in body
+
+
+def test_reserved_extra_body_keys_stripped_for_complete_json_and_after_init_mutation():
+    settings = ModelSettings(base_url="http://localhost:9000/v1")
+    settings.extra_body.update(
+        {
+            " RESPONSE_FORMAT ": {"type": "text"},
+            "STREAM": True,
+            "model": "evil",
+            "ok": 1,
+        }
+    )
+    seen: list[dict] = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"x": 1}'}, "finish_reason": "stop"}]}
+        )
+
+    with OpenAICompatibleClient(settings, env={}, transport=httpx.MockTransport(handler)) as c:
+        settings.extra_body["injected"] = "late"
+        settings.extra_body["model"] = "late-evil"
+        c.complete_json("hi", {"type": "object"})
+
+    body = seen[0]
+    assert body["ok"] == 1
+    assert body["model"] == settings.model
+    assert body["response_format"]["type"] == "json_schema"
+    for key in (" RESPONSE_FORMAT ", "STREAM", "injected"):
+        assert key not in body

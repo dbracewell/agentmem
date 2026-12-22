@@ -289,3 +289,85 @@ def test_example_file_loads_implicitly(tmp_path, monkeypatch):
     (tmp_path / "agentmem.toml").write_text(example.read_text())
     monkeypatch.chdir(tmp_path)
     load_settings(env={})
+
+
+@pytest.mark.parametrize("key", ["Model", "MODEL", " model"])
+def test_reserved_extra_body_error_names_the_key_and_exits_2(tmp_path, capsys, key):
+    from agentmem.cli import main
+
+    with pytest.raises(ConfigError) as caught:
+        load_settings(overrides={"models": {"extraction": {"extra_body": {key: 1}}}}, env={})
+    assert key.strip() in str(caught.value)
+
+    path = tmp_path / "named.toml"
+    path.write_text(BASE + f'extra_body = {{ "{key}" = 1 }}\n')
+    assert main(["--config", str(path), "query", "x"]) == 2
+    assert key.strip() in capsys.readouterr().err
+
+
+def _nested_list(depth):
+    value = 1
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_deeply_nested_extra_body_in_toml_inline_table_raises_config_error(tmp_path):
+    toml_dict = tmp_path / "deep_dict.toml"
+    toml_dict.write_text("[models.extraction]\nextra_body = " + "{ k = " * 400 + "1" + " }" * 400)
+    with pytest.raises(ConfigError):
+        load_settings(toml_dict, env={})
+
+
+def test_deeply_nested_extra_body_dict_in_env_raises_config_error():
+    env_dict = '{"a": ' + '{"k": ' * 500 + "1" + "}" * 500 + "}"
+    with pytest.raises(ConfigError):
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": env_dict})
+
+
+def test_deeply_nested_extra_body_list_in_toml_raises_config_error(tmp_path):
+    toml_list = tmp_path / "deep_list.toml"
+    toml_list.write_text(
+        "[models.extraction]\nextra_body = { a = " + "[" * 500 + "1" + "]" * 500 + " }"
+    )
+    with pytest.raises(ConfigError):
+        load_settings(toml_list, env={})
+
+
+def test_deeply_nested_extra_body_list_in_env_raises_config_error():
+    env_list = '{"a": ' + "[" * 500 + "1" + "]" * 500 + "}"
+    with pytest.raises(ConfigError):
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": env_list})
+
+
+def test_deeply_nested_extra_body_list_in_overrides_raises_config_error():
+    with pytest.raises(ConfigError):
+        load_settings(
+            overrides={"models": {"extraction": {"extra_body": {"a": _nested_list(500)}}}},
+            env={},
+        )
+
+
+def test_nested_extra_body_not_shared_when_inheriting_table_merges_own_key(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { n = { x = 1 }, items = [1, 2] }\n"
+        + "[models.gardener]\nextra_body = { own = true }\n"
+    )
+    models = load(tmp_path, text).models
+    models.gardener.extra_body["n"]["x"] = 42
+    models.gardener.extra_body["items"].append(3)
+    assert models.extraction.extra_body == {"n": {"x": 1}, "items": [1, 2]}
+    assert models.judge.extra_body == {"n": {"x": 1}, "items": [1, 2]}
+
+
+def test_extra_body_different_endpoint_with_own_key_and_unset_base_url(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { a = 1, nested = { x = 1, y = 2 } }\n"
+        + '[models.judge]\nbase_url = "http://localhost:9999/v1"\nextra_body = { b = 2 }\n'
+        + "[models.gardener]\nextra_body = { c = 3, nested = { y = 9 } }\n"
+    )
+    models = load(tmp_path, text).models
+    assert models.judge.extra_body == {"b": 2}
+    assert models.gardener.extra_body == {"a": 1, "c": 3, "nested": {"x": 1, "y": 9}}
