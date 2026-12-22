@@ -412,7 +412,25 @@ class Settings(Section):
         models = {name: keys for name in ModelsSettings.model_fields}
         # cache_dir is machine-specific and does not change results.
         data = self.model_dump(mode="json", exclude={"models": models, "embedding": {"cache_dir"}})
-        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        return _hash_settings(data)
+
+    def answer_config_hash(self) -> str:
+        """``config_hash`` without what only concerns the judge (ADR-0016 §4).
+
+        Two runs with one value answer questions in the same way, so one can resume the other.
+        """
+        models: dict[str, Any] = {name: {"api_key"} for name in ModelsSettings.model_fields}
+        models["judge"] = True
+        exclude: dict[str, Any] = {
+            "models": models,
+            "embedding": {"cache_dir"},
+            "eval": {"judge_token_limit"},
+        }
+        return _hash_settings(self.model_dump(mode="json", exclude=exclude))
+
+
+def _hash_settings(data: Mapping[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 class RunManifest(Section):

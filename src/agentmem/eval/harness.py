@@ -5,22 +5,23 @@ goes, the manifest at the start and the end, and the summary computed from those
 on one item is recorded in its line and the run continues; the judge's ``LLMError`` counts as
 such a failure.
 
+A directory that already holds a run is left alone unless the new run resumes or overwrites it
+(ADR-0016 §4-5). A resumed run keeps the answered questions and asks the others again.
+
 A system may also offer ``ingest_stats()``, ``graph_stats()``, ``usage()`` and ``explain()``;
 they are found with ``getattr`` and are not part of ``MemorySystem``.
 """
 
-import hashlib
-import json
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Protocol
 
-from agentmem.config import Settings, git_dirty, manifest_dict, model_endpoints
+from agentmem.config import Settings, git_dirty, git_sha, manifest_dict, model_endpoints
 from agentmem.embed.factory import create_embedder
 from agentmem.eval import metrics
 from agentmem.eval.baselines.agentmem_adapter import AgentMemSystem
@@ -30,6 +31,7 @@ from agentmem.eval.datasets import _common, drift, graphrag_bench, locomo, longm
 from agentmem.eval.datasets.errors import clean
 from agentmem.eval.judge import create_judge
 from agentmem.eval.runs import RunDir
+from agentmem.eval.selection import ItemHasher, Question, identify, questions_hash
 from agentmem.eval.summary import summarize
 from agentmem.eval.types import BenchItem, Verdict
 from agentmem.llm.openai_compat import OpenAICompatibleClient
@@ -45,6 +47,10 @@ _MAX_ERROR = 300
 
 class EvalError(Exception):
     """The run cannot start or go on: unknown system, or a dataset that breaks the group rule."""
+
+
+class RunRefused(EvalError):
+    """The output directory cannot take this run: a usage error."""
 
 
 class Judge(Protocol):
@@ -115,6 +121,128 @@ class RunResult:
     summary: dict[str, Any]
 
 
+def default_out(benchmark: str, system: str) -> Path:
+    """A new directory for each run, named after what runs and when."""
+    return DEFAULT_OUT / f"{benchmark}-{system}-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
+
+
+@dataclass(frozen=True)
+class Resumption:
+    """The earlier run that is resumed."""
+
+    manifest: Mapping[str, Any]
+    lines: Mapping[int, Mapping[str, Any]]
+    """Its result lines by ``index``."""
+
+
+def check_output(
+    out: Path,
+    benchmark: str,
+    settings: Settings,
+    *,
+    questions: Sequence[Question] | None,
+    limit: int | None = None,
+    system_name: str | None = None,
+    selection: Mapping[str, Any] | None = None,
+    resume: bool = False,
+    overwrite: bool = False,
+) -> Resumption | None:
+    """Check that ``out`` can take this run, changing nothing; what is resumed, if anything.
+
+    Raises ``RunRefused`` if it cannot, and ``OSError`` for a symbolic link.
+    """
+    if resume and overwrite:
+        raise ValueError("a run is either resumed or overwritten")
+    run = RunDir(out)
+    run.check_links(benchmark)
+    if not resume:
+        if not overwrite and run.holds_run():
+            raise RunRefused(
+                f"{out} already holds a run; pass --resume to continue it or --overwrite to "
+                "replace it"
+            )
+        return None
+    if not run.manifest_path.exists():
+        raise RunRefused(f"there is no run to resume in {out}")
+    damaged = RunRefused(f"cannot resume {out}: its files are damaged")
+    try:
+        manifest = run.read_manifest()
+    except ValueError:
+        raise damaged from None
+    if not isinstance(manifest, dict):
+        raise damaged
+    identity = _identity(benchmark, settings, system_name, selection, limit, questions)
+    differences = _differences(manifest, identity)
+    if differences:
+        raise RunRefused(f"cannot resume {out}: the run differs in {', '.join(differences)}")
+    lines: dict[int, Mapping[str, Any]] = {}
+    try:
+        if run.results_path(benchmark).exists():
+            for line in run.read_results():
+                index = line["index"]
+                key = (line["item_id"], line["item_hash"])
+                line["error"]  # every line says whether its question was answered
+                if not isinstance(index, int) or index < 0 or index in lines:
+                    raise damaged
+                if questions is not None and (
+                    index >= len(questions) or tuple(questions[index]) != key
+                ):
+                    raise _mismatch(out, key[0])
+                lines[index] = line
+        if run.ingests_path.exists():
+            run.read_ingests()
+    except (ValueError, KeyError, TypeError):
+        raise damaged from None
+    return Resumption(manifest, lines)
+
+
+def _mismatch(out: Path, item_id: object) -> RunRefused:
+    return RunRefused(
+        f"cannot resume {out}: item_hash of the line for question {clean(str(item_id))!r} "
+        "does not match the dataset"
+    )
+
+
+def _identity(
+    benchmark: str,
+    settings: Settings,
+    system_name: str | None,
+    selection: Mapping[str, Any] | None,
+    limit: int | None,
+    questions: Sequence[Question] | None,
+) -> dict[str, Any]:
+    """The manifest fields that a resumed run must share with the run it resumes."""
+    return {
+        "benchmark": benchmark,
+        "system": system_name or settings.eval.system,
+        "limit": limit,
+        "selection": None if selection is None else dict(selection),
+        "answer_config_hash": settings.answer_config_hash(),
+        "git_sha": git_sha(),
+        "questions_hash": None if questions is None else questions_hash(questions),
+    }
+
+
+def _differences(manifest: Mapping[str, Any], identity: Mapping[str, Any]) -> list[str]:
+    """What differs, named for the user."""
+    result = []
+    for key in ("benchmark", "system"):
+        if manifest.get(key) != identity[key]:
+            there = clean(str(manifest.get(key)))
+            result.append(f"{key} ({there!r} there, {identity[key]!r} now)")
+    if any(manifest.get(key) != identity[key] for key in ("selection", "limit")):
+        result.append("selection (--group, --sample, --seed, --split or --limit)")
+    if manifest.get("answer_config_hash") != identity["answer_config_hash"]:
+        result.append("answer_config_hash (settings other than the judge's)")
+    if manifest.get("git_sha") != identity["git_sha"]:
+        there = clean(str(manifest.get("git_sha")))[:12]
+        result.append(f"git commit ({there} there, {identity['git_sha'][:12]} now)")
+    # A run over a stream of unknown length has none; its lines are still checked one by one.
+    if manifest.get("questions_hash") not in (None, identity["questions_hash"]):
+        result.append("questions_hash (the questions of the dataset)")
+    return result
+
+
 def run_benchmark(
     benchmark: str,
     items: Iterable[BenchItem],
@@ -127,6 +255,9 @@ def run_benchmark(
     system_name: str | None = None,
     selection: Mapping[str, Any] | None = None,
     held_out: bool | None = None,
+    questions: Sequence[Question] | None = None,
+    resume: bool = False,
+    overwrite: bool = False,
 ) -> RunResult:
     """Run ``items`` (at most ``limit``) through ``system`` and write the results into ``out``.
 
@@ -134,6 +265,10 @@ def run_benchmark(
     its own. Items of one group with different inputs raise ``EvalError``. ``selection`` and
     ``held_out`` say how ``items`` were chosen (``agentmem.eval.selection``) and are recorded in
     the manifest.
+
+    ``questions`` identifies ``items`` (``agentmem.eval.selection.identify``); it is worked out
+    here if ``items`` is a sequence or the run resumes. A directory that holds a run raises
+    ``RunRefused`` unless ``resume`` or ``overwrite`` is set.
     """
     if limit is not None and limit < 0:
         raise ValueError("limit must not be negative")
@@ -145,32 +280,58 @@ def run_benchmark(
     stream = iter(()) if first is None else chain([first], iterator)
     capped: Iterable[BenchItem] = stream if limit is None else islice(stream, limit)
 
+    if questions is None and (resume or isinstance(items, Sequence)):
+        capped = list(capped)
+        questions = identify(capped)
+    earlier = check_output(
+        out,
+        benchmark,
+        settings,
+        questions=questions,
+        limit=limit,
+        system_name=system_name,
+        selection=selection,
+        resume=resume,
+        overwrite=overwrite,
+    )
+
     run = RunDir(out)
     manifest: dict[str, Any] = {
-        "benchmark": benchmark,
-        "system": system_name or settings.eval.system,
-        "limit": limit,
-        "selection": None if selection is None else dict(selection),
+        **manifest_dict(settings, {"judge": judge.model_id}),
+        **_identity(benchmark, settings, system_name, selection, limit, questions),
         "held_out": held_out,
         "status": "running",
         "started_at": started.isoformat(),
         "seconds": None,
         "git_dirty": git_dirty(),
-        **manifest_dict(settings, {"judge": judge.model_id}),
         "model_endpoints": model_endpoints(settings),
     }
-    run.start(manifest)
+    # The time spent before; unknown if the run was killed before it could write it.
+    spent: float | None = 0.0
+    if earlier is None:
+        run.start(manifest)
+    else:
+        spent = earlier.manifest.get("seconds")
+        manifest["started_at"] = earlier.manifest.get("started_at", manifest["started_at"])
+        dirty = (earlier.manifest.get("git_dirty"), manifest["git_dirty"])
+        manifest["git_dirty"] = True if True in dirty else None if None in dirty else False
+        run.resume(manifest)
+
+    def seconds() -> float | None:
+        return None if spent is None else spent + time.perf_counter() - started_clock
+
     try:
-        _run_items(run, benchmark, capped, system, judge)
+        kept = {} if earlier is None else earlier.lines
+        _run_items(run, benchmark, capped, system, judge, kept)
         run.order_results()
         manifest.update(
             status="complete",
-            seconds=time.perf_counter() - started_clock,
+            seconds=seconds(),
             vram_mib=metrics.probe_vram(),
         )
         run.write_manifest(manifest)
     except BaseException:
-        manifest.update(status="incomplete", seconds=time.perf_counter() - started_clock)
+        manifest.update(status="incomplete", seconds=seconds())
         try:
             run.write_manifest(manifest)
         except OSError:
@@ -188,45 +349,48 @@ def _run_items(
     items: Iterable[BenchItem],
     system: MemorySystem,
     judge: Judge,
+    kept: Mapping[int, Mapping[str, Any]],
 ) -> None:
-    """Answer ``items`` in order, writing each line and each ingest into ``run`` as it happens."""
+    """Answer ``items`` in order, writing each line and each ingest into ``run`` as it happens.
+
+    ``kept`` holds the lines of the run that is resumed: an answered question is not asked
+    again, and a group is ingested only if one of its questions is asked.
+    """
     digests: dict[str, str] = {}
     previous: BenchItem | None = None
-    digest = ""
+    hasher = ItemHasher()
+    prepared = False
     failure: Exception | None = None
     for index, item in enumerate(items):
-        same_group = (
-            previous is not None and item.group is not None and item.group == previous.group
-        )
-        # Inputs can be large, so they are hashed again only when they change.
-        if previous is None or item.inputs != previous.inputs:
-            digest = _digest([entry.model_dump(mode="json") for entry in item.inputs])
+        if previous is None or item.group is None or item.group != previous.group:
+            prepared = False
+        previous = item
+        digest, item_hash = hasher(item)
         if item.group is not None and digests.setdefault(item.group, digest) != digest:
             raise EvalError(f"items of group {clean(item.group)!r} have different inputs")
-        if not same_group:
+        earlier = kept.get(index)
+        if earlier is not None:
+            if (earlier["item_id"], earlier["item_hash"]) != (item.item_id, item_hash):
+                raise _mismatch(run.path, item.item_id)
+            if earlier["error"] is None:
+                continue
+        if not prepared:
             failure = _prepare(run, system, item)
-        previous = item
-        cluster = item.group or (benchmark if benchmark == "drift" else item.item_id)
+            prepared = True
         identity = {
             "item_id": item.item_id,
             "index": index,
-            "item_hash": _digest(
-                [
-                    item.question,
-                    item.gold_answer,
-                    None if item.as_of is None else item.as_of.isoformat(),
-                    digest,
-                ]
-            ),
+            "item_hash": item_hash,
             "group": item.group,
-            "cluster": cluster,
+            "cluster": item.group or (benchmark if benchmark == "drift" else item.item_id),
             "category": item.category,
+            "attempts": 1 if earlier is None else earlier.get("attempts", 1) + 1,
         }
-        run.append_result(_run_item(item, identity, system, judge, failure))
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+        line = _run_item(item, identity, system, judge, failure)
+        if earlier is None:
+            run.append_result(line)
+        else:
+            run.replace_result(line)
 
 
 def _ingest_stats(system: MemorySystem) -> Mapping[str, int]:
@@ -396,9 +560,13 @@ __all__ = [
     "DEFAULT_OUT",
     "EvalError",
     "Judge",
+    "Resumption",
+    "RunRefused",
     "RunResult",
+    "check_output",
     "create_judge",
     "create_system",
+    "default_out",
     "load_items",
     "run_benchmark",
 ]

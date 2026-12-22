@@ -283,7 +283,8 @@ def test_limit_alone_is_passed_to_the_loader_as_before(work, system, monkeypatch
     monkeypatch.setattr(harness, "load_items", load_items)
 
     assert run("--limit", "2") == 0
-    assert limits == [2]
+    # Once to identify the questions, once to run them.
+    assert limits == [2, 2]
     assert [row["item_id"] for row in rows(work)] == ["conv-26-q0", "conv-26-q1"]
     assert manifest(work)["selection"]["limit"] == 2
 

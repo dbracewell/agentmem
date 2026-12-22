@@ -137,8 +137,9 @@ agentmem timeline Alice works_at
 Runs a benchmark. `BENCH` is one of `longmemeval`, `locomo`, `graphrag-bench`, `drift`. Here `--config`
 is the config for the run, as the global `--config`. Other flags: `--data PATH` (dataset file or
 directory, default `eval/data`) and `--system {vector_rag,agentmem}` (default: `eval.system` in the
-config). Results go to `eval/runs/BENCH` unless `--out` is given. See [ablations.md](ablations.md) for
-the ablation flags.
+config). Results go to a new `eval/runs/BENCH-SYSTEM-TIME` directory unless `--out` is given. A
+directory that already holds a run is refused without `--resume` (go on with the same run) or
+`--overwrite` (replace it). See [ablations.md](ablations.md) for the ablation flags.
 
 ```bash
 agentmem eval drift --config agentmem.toml --limit 20 --out eval/runs/drift-try

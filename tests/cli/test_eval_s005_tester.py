@@ -79,7 +79,8 @@ def test_endpoint_lines_printed_before_run_starts(offline, tmp_path, monkeypatch
         ]
     )
     assert code == 0
-    assert [name for name, _, _ in events] == ["load_items", "run_benchmark"]
+    # The dataset is read once to identify its questions and again as it is run.
+    assert [name for name, _, _ in events] == ["load_items", "load_items", "run_benchmark"]
     _, load_out, load_err = events[0]
     assert load_out == ""
     lines = load_err.splitlines()

@@ -31,11 +31,47 @@ class SelectionError(Exception):
     """The requested questions cannot be run: a usage error."""
 
 
+Question = tuple[str, str]
+"""``(item_id, item_hash)`` of one question of a run."""
+
+
 @dataclass(frozen=True)
 class Selected:
     items: Iterable[BenchItem]
     held_out: bool | None
     """Whether ``items`` holds a held-out question; ``None`` if nothing says which those are."""
+    questions: tuple[Question, ...] = ()
+    """The questions of ``items``, in order."""
+
+
+class ItemHasher:
+    """Hashes items; inputs can be large, so they are hashed again only when they change."""
+
+    def __init__(self) -> None:
+        self._inputs: object = None
+        self._digest = ""
+
+    def __call__(self, item: BenchItem) -> tuple[str, str]:
+        """The digest of the inputs of ``item``, and its ``item_hash``."""
+        if item.inputs != self._inputs:
+            self._digest = digest([entry.model_dump(mode="json") for entry in item.inputs])
+            self._inputs = item.inputs
+        as_of = None if item.as_of is None else item.as_of.isoformat()
+        return self._digest, digest([item.question, item.gold_answer, as_of, self._digest])
+
+
+def digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+def identify(items: Iterable[BenchItem]) -> tuple[Question, ...]:
+    hasher = ItemHasher()
+    return tuple((item.item_id, hasher(item)[1]) for item in items)
+
+
+def questions_hash(questions: Iterable[Question]) -> str:
+    """One hash over the questions of a run, in order."""
+    return digest([list(question) for question in questions])
 
 
 def select(
@@ -82,7 +118,8 @@ def prepare(
     """Check the whole selection, then return it; nothing is left to refuse once a run starts.
 
     ``load(n)`` reads the first ``n`` items of the dataset (all with ``None``) afresh. A sample is
-    drawn once and kept. Otherwise the dataset is read once to check it and again as it is run.
+    drawn once and kept. Otherwise the dataset is read once to check it and to identify its
+    questions, and again as it is run.
     """
     if sample is not None and sample < 0:
         raise SelectionError("--sample must not be negative")
@@ -121,20 +158,20 @@ def prepare(
         held = True
 
     items: Iterable[BenchItem]
+    checked: Iterable[BenchItem]
     if sample is not None:
-        items = list(stream())
-        for item in items:
-            check(item)
+        items = checked = list(stream())
     else:
-        if development is not None or groups:
-            for item in stream():
-                check(item)
-                # Unknown groups show only at the end; otherwise one held-out item settles it.
-                if held and not groups:
-                    break
-        items = stream()
+        items, checked = stream(), stream()
+
+    def checking() -> Iterator[BenchItem]:
+        for item in checked:
+            check(item)
+            yield item
+
+    questions = identify(checking())
     unknown = guarded and development is None
-    return Selected(items, None if unknown else held)
+    return Selected(items, None if unknown else held, questions)
 
 
 def load_development(benchmark: str) -> frozenset[str] | None:
