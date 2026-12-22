@@ -10,8 +10,6 @@ import pytest
 from agentmem.eval.datasets import graphrag_bench, locomo, longmemeval
 from agentmem.eval.datasets._common import DatasetError
 
-KEEP_PINS = True  # see tests/eval/conftest.py
-
 _HEX = re.compile(r"[0-9a-f]{64}")
 _BODY = b'[{"hello": "world"}]'
 _GOOD = hashlib.sha256(_BODY).hexdigest()
@@ -92,3 +90,30 @@ def test_graphrag_right_digest_replaces_target(
     files = sorted(p.name for p in target.rglob("*") if p.is_file())
     assert files == ["medical.json", "medical_questions.json"]
     assert (target / "Corpus" / "medical.json").read_bytes() == _BODY
+
+
+def test_longmemeval_variant_without_a_pin_fails_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delitem(longmemeval.SHA256, "s")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    with pytest.raises(DatasetError, match="no SHA-256 pin"):
+        longmemeval.download("s", base_dir=tmp_path, transport=httpx.MockTransport(handle))
+    assert not (tmp_path / "eval").exists()
+
+
+def test_graphrag_subset_without_a_pin_fails_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delitem(graphrag_bench.SHA256, "Questions/novel_questions.json")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    with pytest.raises(DatasetError, match="no SHA-256 pin"):
+        graphrag_bench.download(tmp_path, ["novel"], client=client)
+    assert not (tmp_path / "eval").exists()

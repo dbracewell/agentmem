@@ -79,13 +79,19 @@ def test_graphrag_latch_stays_down_after_returning_to_the_first_host(tmp_path):
 
 def test_graphrag_download_passes_the_per_file_pin_to_every_file(tmp_path, monkeypatch):
     digest = hashlib.sha256(BODY).hexdigest()
-    client = httpx.Client(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=BODY))
-    )
-    # A pin keyed by the wrong name must not be applied: an unlisted file is accepted unpinned.
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=BODY)
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    # A pin keyed by the wrong name is no pin for this file: fail closed before any request.
     monkeypatch.setattr(graphrag_bench, "SHA256", {"Corpus/novel.json": "0" * 64})
-    target = graphrag_bench.download(tmp_path, ["medical"], client=client)
-    assert (target / "Corpus" / "medical.json").read_bytes() == BODY
+    with pytest.raises(DatasetError, match="no SHA-256 pin"):
+        graphrag_bench.download(tmp_path, ["medical"], client=client)
+    assert requests == []
+    assert _files(tmp_path) == []
 
     # A correct pin for every fetched name succeeds, including uppercase hex.
     monkeypatch.setattr(
