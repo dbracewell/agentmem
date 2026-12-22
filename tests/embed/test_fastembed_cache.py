@@ -187,12 +187,47 @@ def test_cache_dir_owned_by_another_user_is_refused(tmp_path, monkeypatch):
     cache = tmp_path / "other"
     cache.mkdir(mode=0o755)
     cache.chmod(0o755)
-    monkeypatch.setattr(os, "getuid", lambda: cache.stat().st_uid + 1)
+    other_uid = cache.stat().st_uid + 1
+    monkeypatch.setattr(os, "geteuid", lambda: other_uid)
 
     with pytest.raises(EmbedderError, match="owned by another user"):
         FastEmbedEmbedder("BAAI/bge-small-en-v1.5", cache)
 
     assert stat.S_IMODE(cache.stat().st_mode) == 0o755
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership only")
+def test_cache_dir_of_the_effective_user_is_accepted_when_real_uid_differs(tmp_path, monkeypatch):
+    cache = tmp_path / "mine"
+    cache.mkdir()
+    other_uid = cache.stat().st_uid + 1
+    monkeypatch.setattr(os, "getuid", lambda: other_uid)
+
+    FastEmbedEmbedder("BAAI/bge-small-en-v1.5", cache)
+
+    assert CALLS[0]["cache_dir"] == str(cache)
+
+
+def test_unknown_user_in_cache_dir_is_an_embedder_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(EmbedderError, match="no_such_user_xyz"):
+        FastEmbedEmbedder("BAAI/bge-small-en-v1.5", "~no_such_user_xyz/cache")
+
+    assert CALLS == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_missing_home_directory_is_an_embedder_error(monkeypatch):
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+
+    with pytest.raises(EmbedderError, match="home directory"):
+        FastEmbedEmbedder("BAAI/bge-small-en-v1.5")
+
+    assert CALLS == []
 
 
 def test_offline_with_cached_model_succeeds_without_downloading(tmp_path, monkeypatch):
