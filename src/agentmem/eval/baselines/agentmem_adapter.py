@@ -10,10 +10,12 @@ always current text and would show a later fact.
 import logging
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 from agentmem.config import Settings
 from agentmem.embed.base import Embedder
 from agentmem.engine import MemoryEngine
+from agentmem.eval.diagnosis import diagnose
 from agentmem.eval.types import BenchInput
 from agentmem.ingest.pipeline import ExtractionFailed
 from agentmem.llm.routing import ModelRouter, TaskClass
@@ -42,8 +44,12 @@ class AgentMemSystem:
         self._router_closed = False
         self._chunks = 0
         self._failed = 0
+        self._retrieved: set[str] = set()
+        self._last_as_of: datetime | None = None
 
     def reset(self) -> None:
+        self._retrieved = set()
+        self._last_as_of = None
         if self._engine is not None:
             self._engine.close()
         self._engine = MemoryEngine.open(
@@ -98,10 +104,30 @@ class AgentMemSystem:
         """
         engine = self._open()
         result = engine.search(question, k=self._top_k, as_of=as_of)
+        self._retrieved = {c.claim_id for c in result.claims} | {
+            c.version_id for c in result.claims
+        }
+        self._last_as_of = as_of
         if as_of is not None:
             result = result.model_copy(update={"snippets": [], "communities": []})
         synthesizer = AnswerSynthesizer(self._router.client(TaskClass.SYNTHESIS))
         return synthesizer.synthesize(question, result)
+
+    def explain(self, gold_answer: str) -> dict[str, Any]:
+        """Facts about the last answer for the result line (architecture §11.1).
+
+        ``diagnosis`` is left out under ``eval.diagnose = false``; ``source_fallback`` is always
+        reported, so the fallback count never depends on diagnosis.
+        """
+        info: dict[str, Any] = {
+            "source_fallback": False,
+            "best_claim_score": None,
+            "cited_paths": [],
+        }
+        if self._settings.eval.diagnose:
+            diagnosis = diagnose(self._open(), gold_answer, self._retrieved, self._last_as_of)
+            info["diagnosis"] = diagnosis.model_dump(mode="json")
+        return info
 
     def _open(self) -> MemoryEngine:
         if self._engine is None:

@@ -275,6 +275,8 @@ class EvalSettings(Section):
     """Which memory system ``agentmem eval`` benchmarks (F-13)."""
 
     system: Literal["vector_rag", "agentmem"] = "vector_rag"
+    diagnose: bool = True
+    """Report why each item was missed (ADR-0014); a store scan per item, no model call."""
 
 
 class TieringMode(StrEnum):

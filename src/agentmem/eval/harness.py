@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -136,6 +137,7 @@ def run_benchmark(
     f1_scores: list[float] = []
     exact: list[bool] = []
     latencies: list[float] = []
+    lines: list[dict[str, Any]] = []
     errors = 0
     processed = 0
     ingest = _IngestStats()
@@ -143,6 +145,7 @@ def run_benchmark(
     with _open_private(results_dir / f"{benchmark}.jsonl") as file:
         for item, line in _answered(benchmark, capped, system, judge, ingest):
             processed += 1
+            lines.append(line)
             if line["error"] is not None:
                 errors += 1
             else:
@@ -182,6 +185,15 @@ def run_benchmark(
     stats_method = getattr(system, "ingest_stats", None)
     if callable(stats_method):
         summary.update(stats_method())
+    if any("diagnosis" in line for line in lines):
+        stages = Counter(
+            line["diagnosis"]["stage"] for line in lines if line.get("diagnosis") is not None
+        )
+        summary["diagnosis_stages"] = dict(stages)
+    if any("source_fallback" in line for line in lines):
+        summary["source_fallback_answers"] = sum(
+            1 for line in lines if line.get("source_fallback") is True
+        )
     manifest = {
         "benchmark": benchmark,
         "system": summary["system"],
@@ -290,6 +302,7 @@ def _run_item(
         line["token_f1"] = metrics.token_f1(prediction, item.gold_answer)
         line["exact_match"] = metrics.exact_match(prediction, item.gold_answer)
         line["latency_seconds"] = latency
+        _explain(system, item, line)
     except Exception as error:
         logger.debug("item %s failed", item.item_id, exc_info=True)
         # The class name and a bounded message: model errors are already free of secrets.
@@ -302,6 +315,25 @@ def _run_item(
             error=clean(f"{type(error).__name__}: {error}", _MAX_ERROR),
         )
     return line
+
+
+def _explain(system: MemorySystem, item: BenchItem, line: dict[str, Any]) -> None:
+    """Merge the keys of the system's optional ``explain`` into ``line``.
+
+    A failure is logged and gives ``"diagnosis": null``; it never turns the item into an error.
+    """
+    explain = getattr(system, "explain", None)
+    if not callable(explain):
+        return
+    try:
+        extra = explain(item.gold_answer)
+    except Exception:
+        logger.warning("explain failed for item %s", item.item_id, exc_info=True)
+        line["diagnosis"] = None
+        return
+    for key, value in dict(extra).items():
+        if key not in line:
+            line[key] = value
 
 
 def _open_private(path: Path) -> Any:
