@@ -262,16 +262,17 @@ def test_open_private_uses_nofollow_and_mode_0644(tmp_path, monkeypatch):
     assert mode == 0o644
 
 
-def test_add_commands_adds_no_subcommands():
+def test_add_commands_adds_only_eval_subcommands():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd")
     eval_commands.add_commands(sub)
-    assert sub.choices == {}
+    assert {"eval-sample", "eval-agreement"} <= set(sub.choices)
+    assert all(name.startswith("eval-") for name in sub.choices)
 
     root = build_parser()
     sub_actions = [a for a in root._actions if isinstance(a, argparse._SubParsersAction)]
     assert len(sub_actions) == 1
-    assert not any(name.startswith("eval-") for name in sub_actions[0].choices)
+    assert set(sub.choices) <= set(sub_actions[0].choices)
 
 
 def test_git_dirty_tracks_clean_ignored_and_dirty_states(tmp_path, monkeypatch):
