@@ -4,6 +4,9 @@ A run writes a run directory (``agentmem.eval.runs``): the result lines and the 
 goes, the manifest at the start and the end, and the summary computed from those files. A failure
 on one item is recorded in its line and the run continues; the judge's ``LLMError`` counts as
 such a failure.
+
+A system may also offer ``ingest_stats()``, ``graph_stats()``, ``usage()`` and ``explain()``;
+they are found with ``getattr`` and are not part of ``MemorySystem``.
 """
 
 import hashlib
@@ -11,7 +14,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import chain, islice
 from pathlib import Path
@@ -31,6 +34,7 @@ from agentmem.eval.summary import summarize
 from agentmem.eval.types import BenchItem, Verdict
 from agentmem.llm.openai_compat import OpenAICompatibleClient
 from agentmem.llm.routing import ModelRouter
+from agentmem.llm.usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +231,7 @@ def _ingest_stats(system: MemorySystem) -> Mapping[str, int]:
 def _prepare(run: RunDir, system: MemorySystem, item: BenchItem) -> Exception | None:
     """Reset ``system``, ingest the inputs of ``item`` and record that; the error if it failed."""
     before = _ingest_stats(system)
+    used_before = _usage(system)
     failure: Exception | None = None
     ingested = False
     begun = time.perf_counter()
@@ -245,11 +250,59 @@ def _prepare(run: RunDir, system: MemorySystem, item: BenchItem) -> Exception | 
         "seconds": seconds,
         "error": None if failure is None else _describe(failure),
     }
+    used = _used_since(system, used_before)
+    if used is not None:
+        record["usage"] = used
+    # A failed ingest may have stopped before consolidation, so its graph does not count.
+    graph = _graph_stats(system) if failure is None else None
+    if graph is not None:
+        record["graph_stats"] = graph
     # The system counts over its whole life; the line holds what this ingest added.
     for key, total in _ingest_stats(system).items():
         record.setdefault(key, total - before.get(key, 0))
     run.append_ingest(record)
     return failure
+
+
+def _graph_stats(system: MemorySystem) -> dict[str, int] | None:
+    """The system's graph size now, or ``None`` if it has no graph or cannot tell."""
+    stats = getattr(system, "graph_stats", None)
+    if not callable(stats):
+        return None
+    try:
+        graph: dict[str, int] = stats().model_dump()
+    except Exception:
+        logger.warning("graph_stats failed", exc_info=True)
+        return None
+    return graph
+
+
+def _usage(system: MemorySystem) -> Mapping[str, Usage] | None:
+    """What the system's models have used so far per task, or ``None`` if it cannot tell."""
+    usage = getattr(system, "usage", None)
+    if not callable(usage):
+        return None
+    try:
+        return dict(usage())
+    except Exception:
+        logger.warning("usage failed", exc_info=True)
+        return None
+
+
+def _used_since(
+    system: MemorySystem, before: Mapping[str, Usage] | None
+) -> dict[str, dict[str, int]] | None:
+    """Calls and tokens per task since ``before``; tasks that made no call are left out."""
+    after = None if before is None else _usage(system)
+    if before is None or after is None:
+        return None
+    result: dict[str, dict[str, int]] = {}
+    for task, total in after.items():
+        counts = asdict(total - before.get(task, Usage()))
+        del counts["model_replies"]
+        if any(counts.values()):
+            result[str(task)] = counts
+    return result
 
 
 def _describe(error: Exception) -> str:
@@ -275,16 +328,27 @@ def _run_item(
         "token_f1": None,
         "exact_match": None,
         "latency_seconds": None,
+        "usage": None,
         "error": None,
+        "judge_error": None,
     }
     try:
         if failure is not None:
             raise failure
-        begun = time.perf_counter()
-        prediction = system.answer(item.question, item.as_of)
-        latency = time.perf_counter() - begun
+        used_before = _usage(system)
+        try:
+            begun = time.perf_counter()
+            prediction = system.answer(item.question, item.as_of)
+            latency = time.perf_counter() - begun
+        finally:
+            # A failed answer call is counted too.
+            line["usage"] = _used_since(system, used_before)
         line["prediction"] = prediction
-        line["verdict"] = str(judge.judge(item.question, item.gold_answer, prediction))
+        try:
+            line["verdict"] = str(judge.judge(item.question, item.gold_answer, prediction))
+        except Exception as error:
+            line["judge_error"] = _describe(error)
+            raise
         line["token_f1"] = metrics.token_f1(prediction, item.gold_answer)
         line["exact_match"] = metrics.exact_match(prediction, item.gold_answer)
         line["latency_seconds"] = latency
