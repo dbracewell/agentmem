@@ -6,8 +6,8 @@ keep it, change it or remove it before approving. No run made before approval co
 Approval (leave empty until the human approves):
 
 | Approved by | Date | Commit |
-|---|---|---|
-|  |  |  |
+| ----------- | ---- | ------ |
+|             |      |        |
 
 To approve: edit this file and `configs/`, commit, then fill in the line with the date and that
 commit's hash, and commit again. A change after results have been seen is written down under
@@ -26,7 +26,7 @@ a second data point, to show whether a weak result comes from the approach or fr
 
 ## 2. Hypotheses
 
-All **PROPOSAL**. Differences are in judge accuracy, on the same questions.
+Differences are in judge accuracy, on the same questions.
 
 - **H1 (main):** full AgentMem beats `vector_rag` on temporal and knowledge-update questions.
 - **H2:** full AgentMem loses no meaningful accuracy (more than 0.05) on the other questions.
@@ -37,36 +37,36 @@ All **PROPOSAL**. Differences are in judge accuracy, on the same questions.
 
 ## 3. Datasets
 
-| Part | Data | Use |
-|---|---|---|
+| Part        | Data                                                                            | Use                                                                |
+| ----------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Development | `drift` (14 questions) and LoCoMo conversations `conv-26`, `conv-30`, `conv-41` | prompts, thresholds, bug fixes, the check, the trial and the pilot |
-| Held out | the other LoCoMo conversations and all of LongMemEval | stage 2 only, after a "go" |
+| Held out    | the other LoCoMo conversations and all of LongMemEval                           | stage 2 only, after a "go"                                         |
 
 - LoCoMo is split by conversation, never by question. The three development conversations are the
-  first three in the file, so they were not chosen by result (**PROPOSAL**). Add any conversation
+  first three in the file, so they were not chosen by result. Add any conversation
   that someone has already tuned on to `splits.toml`.
 - `eval/protocol/splits.toml` lists the development conversations. `agentmem eval` refuses held-out
   questions without `--held-out`.
 - LoCoMo has no knowledge-update label, so claims about updates rest on `drift` and LongMemEval.
-- GraphRAG-Bench is not part of this comparison (**PROPOSAL**).
+- GraphRAG-Bench is not part of this comparison.
 - Earlier `drift` scores are not comparable with new ones: both systems now get the same chunks.
 - LoCoMo is licensed CC BY-NC 4.0 (non-commercial use only). The data is never committed.
 
 ## 4. Systems
 
-| Name | How it is run | Model |
-|---|---|---|
-| `vector_rag` (hybrid dense + BM25 baseline) | `--system vector_rag` | small and 27B |
-| AgentMem, full | `--system agentmem` | small and 27B |
-| AgentMem, claims only | `--source-fallback off` | small |
-| AgentMem, no Gardener | `--disable-gardener` | small |
-| AgentMem, overwrite only | `--overwrite-only` | small |
+| Name                                        | How it is run           | Model         |
+| ------------------------------------------- | ----------------------- | ------------- |
+| `vector_rag` (hybrid dense + BM25 baseline) | `--system vector_rag`   | small and 27B |
+| AgentMem, full                              | `--system agentmem`     | small and 27B |
+| AgentMem, claims only                       | `--source-fallback off` | small         |
+| AgentMem, no Gardener                       | `--disable-gardener`    | small         |
+| AgentMem, overwrite only                    | `--overwrite-only`      | small         |
 
 Stage 2 adds at least one external memory system. It is not built yet and is chosen after the pilot.
 
 **Equal settings**, set in both configs: the same chunks from one chunker, `top_k = 10`,
 `context_max_chars = 12000`, `passage_max_chars = 1500`, `fallback_max_passages = 10`, temperature 0
-and seed 42 (the seed value is a **PROPOSAL**). The same answer model, embedder, judge and questions.
+and seed 42. The same answer model, embedder, judge and questions.
 
 Differences that remain, and why: AgentMem may make a second answer call in `auto` fallback mode,
 and it spends model calls on extraction and the Gardener at ingest. Both are part of the approach;
@@ -76,15 +76,15 @@ chunks, which are at most 1500 characters.
 
 ## 5. Models
 
-| Role | Model | Config |
-|---|---|---|
-| Small: extraction, Gardener, answering | `gemma-4-E2B-it` (**PROPOSAL** until it passes the check) | `configs/small.toml` |
-| Second data point | the 27B model (**PROPOSAL**: name it) | `configs/large.toml` |
-| Embedder | `BAAI/bge-small-en-v1.5` | both |
-| Judge | one OpenAI model, pinned to an exact snapshot (**PROPOSAL**: name it) | both |
+| Role                                   | Model                                                  | Config               |
+| -------------------------------------- | ------------------------------------------------------ | -------------------- |
+| Small: extraction, Gardener, answering | `gemma-4-E2B-it`                                       | `configs/small.toml` |
+| Second data point                      | `Qwen3.8-27B-oQ4e-mtp`                                 | `configs/large.toml` |
+| Embedder                               | `BAAI/bge-small-en-v1.5`                               | both                 |
+| Judge                                  | one OpenAI model (6 Luna), pinned to an exact snapshot | both                 |
 
-If the small model fails the check, the next candidate is `gemma-4-E4B-it`, then a 7B–9B model
-(**PROPOSAL**). Every candidate tried is reported, including the ones that failed. To try one,
+If the small model fails the check, the next candidate is `gemma-4-E4B-it`, then a 7B–9B model.
+Every candidate tried is reported, including the ones that failed. To try one,
 change `model` in `configs/small.toml`, commit, and write to new output directories.
 
 ## 6. Metrics and statistics
@@ -116,14 +116,14 @@ configs. A wrong setting shows up as HTTP 400 on the first answer.
 The key is read from the environment variable `OPENAI_API_KEY`. Never write it into a file in this
 repository.
 
-The human check: a random sample of judged pilot answers is graded blind. **PROPOSAL:** 100 answers;
+The human check: a random sample of judged pilot answers is graded blind. 100 answers;
 the judge is trusted if agreement is at least 0.90 and Cohen's kappa at least 0.70. If not, the
 disagreements are reported and the judge is not changed after results have been seen without
 writing it down below.
 
 ## 8. Small-model pass mark
 
-Set before the check is run. All **PROPOSAL**. The small model passes if, on development data:
+Set before the check is run. The small model passes if, on development data:
 
 1. the extraction failure rate (`extraction_failure_rate` in `summary.json`) is at most 0.10 on
    both benchmarks;
@@ -137,10 +137,10 @@ Items 2 and 3 use `diagnosis` in the result lines and the verdicts from step 4.
 
 - Set by the human, in tokens, as `[eval] judge_token_limit` in both configs. The configs ship
   without it, so the judge cannot run until it is set.
-- **Trial cap (PROPOSAL): 100000 tokens.** The trial grades at most 50 development answers and
+- **Trial cap 100000 tokens.** The trial grades at most 50 development answers and
   prints the tokens used and the average per answer.
 - **Spending limit:** not decided; set it from the trial. Estimate = average tokens per answer ×
-  answers still to grade (check, pilot, and stage 2), plus a margin (**PROPOSAL:** 50%), plus what
+  answers still to grade (check, pilot, and stage 2), plus a margin ( 50%), plus what
   the trial has used. The ledger, `eval/runs/judge-ledger.jsonl`, adds up across all runs.
 - **No pilot judging starts before the limit is set.**
 - The limit can be passed by one call and does not see other use of the key, so also set a limit in
@@ -148,7 +148,7 @@ Items 2 and 3 use `diagnosis` in the result lines and the verdicts from step 4.
 
 ## 10. Go/no-go rule
 
-**PROPOSAL.** The human decides from the pilot report, using this as the default:
+The human decides from the pilot report, using this as the default:
 
 - **Go** if, on development data, full AgentMem minus `vector_rag` with the small model is at least
   +0.05 on LoCoMo temporal questions or on `drift` update questions, neither of those two is
@@ -158,7 +158,7 @@ Items 2 and 3 use `diagnosis` in the result lines and the verdicts from step 4.
   shows that the gain comes from the source passages and not from the graph.
 - **Stop** if full AgentMem is behind `vector_rag` with both the small and the 27B model.
 
-**Stage 2 success (PROPOSAL):** on held-out data, the H1 difference is above zero with its 95%
+**Stage 2 success:** on held-out data, the H1 difference is above zero with its 95%
 interval above zero, and H2 holds.
 
 ## 11. Commands
@@ -302,10 +302,9 @@ uv run agentmem eval-compare eval/runs/stage2/longmemeval-vector_rag eval/runs/s
 
 Before stage 2, decide which other configurations to repeat on held-out data, whether LongMemEval
 is run in full or as a seeded sample (`--sample N --seed S`), and add the external system
-(**PROPOSAL**: decide all three in the pilot report).
 
 ## Changes after approval
 
 | Date | Commit | Change and reason |
-|---|---|---|
-|  |  |  |
+| ---- | ------ | ----------------- |
+|      |        |                   |
