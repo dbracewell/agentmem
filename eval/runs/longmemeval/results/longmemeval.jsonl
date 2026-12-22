@@ -1,1 +1,0 @@
-{"item_id": "ku1", "question": "Where does the user live? (asked on 2023-06-01)", "gold_answer": "Porto", "query_type": "factual", "tests_update": true, "prediction": null, "verdict": null, "token_f1": null, "exact_match": null, "latency_seconds": null, "error": "RuntimeError: model call failed: the model request failed (ConnectError)"}

@@ -1,0 +1,179 @@
+id: S-010
+epic: E-10
+title: Verify LoCoMo loader against the real file
+description: |
+  Check src/agentmem/eval/datasets/locomo.py against eval/data/locomo/locomo10.json and fix the field
+  mapping so each real item yields inputs, a question and an answer in the existing `BenchItem`
+  contract (no changes to harness.py or the adapters). It may keep `read_records` for this
+  small (2.8 MB) file. Update the LoCoMo fixtures in tests/fixtures/eval_memory/ to the real layout,
+  hand-written text only. Add tests/eval/realdata/test_locomo_real.py (marker `realdata`). See
+  architecture §9.1 and §9.2.
+acceptance_criteria:
+  - The real file parses fully, with item count greater than 0 and every item having inputs, a question and an answer.
+  - Offline loader tests pass against the updated fixtures; the real-data test skips when the file is absent.
+  - No dataset content is committed.
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-008
+areas:
+  - src/agentmem/eval/datasets/locomo.py
+  - tests/fixtures/eval_memory/
+  - tests/eval/realdata/test_locomo_real.py
+  - tests/eval/test_memory_datasets.py
+risk: low
+accepted_risks:
+  - S-009
+follow_ups: []
+status: done
+assignee: engineer-2
+branch: mozart/S-010-verify-locomo-loader-against-the-real-fi
+session:
+  harness: claude-code
+  id: b2972627-76b6-4c0e-97e7-ad1c13bea977
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-010
+attempts: []
+review_cycles: 1
+reviews:
+  - at: 2026-12-21T21:27:13.494Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000455
+    verdict: fail
+    summary: Offline LoCoMo tests, ruff, mypy, and the skip-when-absent realdata test all pass, and no dataset content is committed. However, the real file eval/data/locomo/locomo10.json is absent from this worktree and neither the engineer nor the tester could run the loader against it, leaving the first acceptance criterion unverified.
+    findings:
+      - "Acceptance criterion 1 ('The real file parses fully, with item count greater than 0 and every item having inputs, a question and an answer') is unverified: eval/data/locomo/locomo10.json is not present in the worktree (ls eval/data/ -> No such file or directory), so .venv/bin/pytest tests/eval/realdata/test_locomo_real.py -v reported '1 skipped' instead of executing against the real file. The engineer's summary also states they could not run the loader against the real file because it lives outside the worktree and reads were denied."
+  - at: 2026-12-21T21:37:12.835Z
+    cycle: 1
+    role: tester
+    agent: tester
+    run: R-000465
+    verdict: pass
+    summary: "Verified S-010 against all acceptance criteria: locomo10.json parses all 1986 QA items cleanly, updated hand-written fixtures match the real layout and pass offline tests, eval/data is gitignored as a symlink with no dataset content committed, and added direct tests for realdata skip, gitignore rule, and real-layout edge cases (commit dfaf7a9)."
+    findings: []
+notes:
+  - at: 2026-12-21T21:27:13.497Z
+    kind: findings
+    text: |-
+      From the tester (tester): Offline LoCoMo tests, ruff, mypy, and the skip-when-absent realdata test all pass, and no dataset content is committed. However, the real file eval/data/locomo/locomo10.json is absent from this worktree and neither the engineer nor the tester could run the loader against it, leaving the first acceptance criterion unverified.
+      - Acceptance criterion 1 ('The real file parses fully, with item count greater than 0 and every item having inputs, a question and an answer') is unverified: eval/data/locomo/locomo10.json is not present in the worktree (ls eval/data/ -> No such file or directory), so .venv/bin/pytest tests/eval/realdata/test_locomo_real.py -v reported '1 skipped' instead of executing against the real file. The engineer's summary also states they could not run the loader against the real file because it lives outside the worktree and reads were denied.
+    delivered: true
+  - at: 2026-12-21T21:27:50.953Z
+    kind: answer
+    text: "The human allowed `ln -s /Users/david/prj/AgentMem/eval/data eval/data`, `uv run pytest -q tests/eval/realdata/test_locomo_real.py (from /Users/david/prj/AgentMem)`: you may run them now."
+    delivered: true
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: "Ran the real-data test through the allowed eval/data symlink: locomo10.json parses fully with the existing loader, so criterion 1 is confirmed. Added an eval/data (no trailing slash) .gitignore entry so the symlink cannot be committed. Full suite: 2257 passed."
+files_changed:
+  - .gitignore
+  - tests/eval/realdata/test_locomo_real.py
+  - tests/fixtures/eval_memory/locomo.json
+merged_sha: 2e895861831c3f533467314e6a995b30b38f4355
+pr:
+  number: 161
+  url: https://github.com/dbracewell/agentmem/pull/161
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157136853248
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157136817613
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157136852592
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157136818360
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157136853185
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157136818249
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157136853233
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157136818572
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157136853227
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157136818340
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905591968/job/157138163506
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50905581264/job/157138192689
+  review: none
+  head_sha: 9c973c0a04432962e30847492c468f4e59c2749a
+  pushed_at: 2026-12-21T21:40:14.353Z
+  ci_failures: 0
+issue:
+  number: 151
+  url: https://github.com/dbracewell/agentmem/issues/151
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.940Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T21:20:08.430Z
+    from: ready
+    to: in_progress
+    reason: engineer-2
+  - at: 2026-12-21T21:21:52.521Z
+    from: in_progress
+    to: in_review
+    reason: Rewrote the LoCoMo fixture to the real layout (qa first, extra turn and record keys, adversarial_answer) and added a realdata test for the full parse. I could not run the loader against the real file,
+  - at: 2026-12-21T21:27:13.497Z
+    from: in_review
+    to: changes_requested
+    reason: tester failed
+  - at: 2026-12-21T21:27:13.507Z
+    from: changes_requested
+    to: in_progress
+    reason: fix by engineer-1
+  - at: 2026-12-21T21:27:35.403Z
+    from: in_progress
+    to: blocked
+    reason: engineer-1 needs ln -s /Users/david/prj/AgentMem/eval/data eval/data, uv run pytest -q tests/eval/realdata/test_locomo_real.py (from /Users/david/prj/AgentMem)
+  - at: 2026-12-21T21:27:50.953Z
+    from: blocked
+    to: ready
+    reason: allowed ln -s /Users/david/prj/AgentMem/eval/data eval/data, uv run pytest -q tests/eval/realdata/test_locomo_real.py (from /Users/david/prj/AgentMem)
+  - at: 2026-12-21T21:27:50.971Z
+    from: ready
+    to: in_progress
+    reason: engineer-2
+  - at: 2026-12-21T21:29:19.789Z
+    from: in_progress
+    to: in_review
+    reason: "Ran the real-data test through the allowed eval/data symlink: locomo10.json parses fully with the existing loader, so criterion 1 is confirmed. Added an eval/data (no trailing slash) .gitignore entry "
+  - at: 2026-12-21T21:37:12.845Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-21T21:39:32.730Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T21:44:49.190Z
+    from: merging
+    to: merged
+    reason: "PR #161, merged on the forge"
+  - at: 2026-12-21T21:44:50.599Z
+    from: merged
+    to: done

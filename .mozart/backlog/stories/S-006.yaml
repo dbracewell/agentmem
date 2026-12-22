@@ -1,0 +1,136 @@
+id: S-006
+epic: E-11
+title: Document reasoning models on a single local server
+description: |
+  Add a "Reasoning models and a single local server" section to docs/usage.md and matching commented
+  examples to agentmem.example.toml. Cover: one `[models.extraction]` table is enough because the
+  others inherit (ADR-0010); `extra_body = { chat_template_kwargs = { enable_thinking = false } }`
+  for Qwen3 on llama-server; `timeout_seconds` (default 60) must cover `max_tokens` at the server's
+  tokens per second; the `AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY` JSON form. See architecture §10.1
+  (story 5) and ADR-0009, ADR-0010.
+acceptance_criteria:
+  - docs/usage.md has the section with all four points above.
+  - agentmem.example.toml still loads through the config loader (existing test or a new one) with the new examples.
+  - The documented env var form parses to the documented `extra_body`.
+estimate: 2
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-002
+  - S-003
+  - S-005
+areas:
+  - docs/usage.md
+  - agentmem.example.toml
+  - tests/test_config.py
+risk: low
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-1
+branch: mozart/S-006-document-reasoning-models-on-a-single-lo
+session:
+  harness: claude-code
+  id: dfd4f800-d385-4a16-a6cc-1f0d9a474b6f
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-006
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-21T21:53:38.294Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000472
+    verdict: pass
+    summary: Verified all three acceptance criteria and technical accuracy against config.py, openai_compat.py, and cli.py. Added two tests in tests/test_config.py (commit 0920578) parsing the docs/usage.md and agentmem.example.toml snippets directly; all tests, ruff checks, formatting, and mypy pass.
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Added the 'Reasoning models and a single local server' section to docs/usage.md and commented examples to agentmem.example.toml. Two new config tests cover the example and the env var form.
+files_changed:
+  - agentmem.example.toml
+  - docs/usage.md
+  - tests/test_config.py
+merged_sha: 01e97ddf5bd0105c32ca9826449c03880a065b52
+pr:
+  number: 164
+  url: https://github.com/dbracewell/agentmem/pull/164
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157146877407
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157146852679
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157146877462
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157146852571
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157146877608
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157146852702
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157146877360
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157146852749
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157146877388
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157146852200
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908521074/job/157148379077
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50908514146/job/157148384760
+  review: none
+  head_sha: f904e0875c94e94d2897ee3a3b048d69e1add206
+  pushed_at: 2026-12-21T21:55:46.413Z
+  ci_failures: 0
+issue:
+  number: 147
+  url: https://github.com/dbracewell/agentmem/issues/147
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.924Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T21:49:07.110Z
+    from: ready
+    to: in_progress
+    reason: engineer-1
+  - at: 2026-12-21T21:50:58.218Z
+    from: in_progress
+    to: in_review
+    reason: Added the 'Reasoning models and a single local server' section to docs/usage.md and commented examples to agentmem.example.toml. Two new config tests cover the example and the env var form.
+  - at: 2026-12-21T21:53:38.305Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-21T21:55:05.857Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T22:00:11.163Z
+    from: merging
+    to: merged
+    reason: "PR #164, merged on the forge"
+  - at: 2026-12-21T22:00:12.568Z
+    from: merged
+    to: done

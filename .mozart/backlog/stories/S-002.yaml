@@ -1,0 +1,151 @@
+id: S-002
+epic: E-11
+title: Model tables inherit from extraction; add extra_body setting
+description: |
+  In src/agentmem/config.py, add a `model_validator(mode="before")` on `ModelsSettings` so unset keys
+  of `gardener`, `synthesis`, `judge` and `frontier` inherit from `[models.extraction]` through
+  `_merge(extraction_raw, own_raw)` (`frontier` still needs its own `model`). Add
+  `ModelSettings.extra_body: dict[str, Any] = {}` that rejects the reserved keys `model`, `messages`,
+  `max_tokens`, `temperature`, `response_format`, `stream`, must be JSON-serialisable and at most
+  8 KiB, and is merged key by key. See architecture §10.1 (story 2), ADR-0010 and the
+  `AGENTMEM_MODELS__EXTRACTION__*` env form.
+acceptance_criteria:
+  - With only `[models.extraction]` setting `base_url`, `model` and `timeout_seconds = 120`, the gardener, synthesis and judge settings end up with those values.
+  - A key set in `[models.judge]` wins over the inherited one.
+  - The same inheritance works through `AGENTMEM_MODELS__EXTRACTION__*` environment variables, including the JSON form of `EXTRA_BODY`.
+  - "`frontier` without its own `model` still fails validation."
+  - "`extra_body` with a reserved key, non-JSON-serialisable content or over 8 KiB fails validation; `extra_body` tables from two levels are merged key by key."
+  - The config hash and repr still never expose API keys.
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+  - security_engineer
+depends_on: []
+areas:
+  - src/agentmem/config.py
+  - tests/test_config_models.py
+  - tests/test_config.py
+risk: medium
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-2
+branch: mozart/S-002-model-tables-inherit-from-extraction-add
+session:
+  harness: claude-code
+  id: 978a7fab-d2e2-482a-960c-e65612d797f5
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-002
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-21T21:04:08.076Z
+    cycle: 0
+    role: security_engineer
+    agent: security-engineer
+    run: R-000438
+    verdict: pass
+    summary: Reviewed the S-002 model inheritance and extra_body diff in src/agentmem/config.py and tests. No exploitable security issues or design violations were found; noted five low-severity hardening items.
+    findings:
+      - "low | src/agentmem/config.py:183 | _inherit strips api_key and api_key_env when own specifies a different base_url, but still inherits extra_body across different endpoints; once extra_body is sent on requests, server-specific or sensitive fields in [models.extraction.extra_body] will be forwarded to other endpoints unless overridden. Fix: confirm whether cross-endpoint extra_body inheritance is intended per ADR-0010, and if extra_body is endpoint-specific, drop it when base_url differs (or document the behavior clearly)."
+      - "low | src/agentmem/config.py:539 | extra_body is bounded by serialized byte size (8 KiB) but not nesting depth; merging two ~1,050-level nested extra_body JSON objects raises an unhandled RecursionError in _merge instead of ConfigError (partly pre-existing in _merge). Fix: enforce a modest maximum nesting depth in _check_extra_body and/or make _merge iterative (or catch RecursionError and raise ConfigError)."
+      - "low | src/agentmem/config.py:203 | _inherit_from_extraction performs shallow copies via dict(extraction) and _merge, leaving nested dicts in extra_body shared between extraction and inheriting model instances after validation. Fix: deep-copy inherited mapping values (copy.deepcopy) so mutating one model's nested extra_body cannot affect another model's settings or bypass validate_assignment."
+      - "low | src/agentmem/config.py:163 | Reserved-key checking on extra_body is exact-match, so keys like 'Model', 'MODEL', or ' model' are accepted; if a non-standard gateway treats JSON keys case-insensitively or trims whitespace, a reserved field could be overridden. Fix: consider comparing normalized keys (k.strip().lower()) against _RESERVED_BODY_KEYS as defense in depth."
+      - "low | tests/test_config_models.py:99 | test_keys_stay_out_of_hash_and_repr only checks Settings().config_hash() != settings.config_hash(), which does not verify that adding api_key leaves the hash unchanged when inherited by other model tables. Fix: compare load(tmp_path, BASE).config_hash() == settings.config_hash()."
+  - at: 2026-12-21T21:09:44.137Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000442
+    verdict: pass
+    summary: Verified all six acceptance criteria for S-002 against config.py and tests; added edge-case tests for env base_url/extra_body merging, frontier env requirement, exact 8 KiB boundary, non-finite floats, file+env extra_body merge, and exact config_hash equality with/without api_key, committed as e5764b8.
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: ModelsSettings now inherits unset gardener/synthesis/judge/frontier keys from [models.extraction] (frontier still needs its own model), and ModelSettings.extra_body is validated (reserved keys, JSON-serialisable, at most 8 KiB) and merged key by key. Credentials are not inherited by a table with a different base_url.
+files_changed:
+  - src/agentmem/config.py
+  - tests/llm/test_routing.py
+  - tests/test_config_models.py
+merged_sha: 1dd6a9f8af0ab4444612d7216ca9d53a05d1181f
+pr:
+  number: 156
+  url: https://github.com/dbracewell/agentmem/pull/156
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157118346065
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157118293852
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157118345374
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157118293851
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157118346134
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157118293942
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157118346257
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157118293910
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157118345874
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157118293679
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900175996/job/157119874658
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50900162210/job/157119808364
+  review: none
+  head_sha: a0ddf60bb59ac0e153d10f6bc87de680ee782f90
+  pushed_at: 2026-12-21T21:11:55.040Z
+  ci_failures: 0
+issue:
+  number: 143
+  url: https://github.com/dbracewell/agentmem/issues/143
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.908Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T20:59:12.849Z
+    from: ready
+    to: in_progress
+    reason: engineer-2
+  - at: 2026-12-21T21:01:53.494Z
+    from: in_progress
+    to: in_review
+    reason: ModelsSettings now inherits unset gardener/synthesis/judge/frontier keys from [models.extraction] (frontier still needs its own model), and ModelSettings.extra_body is validated (reserved keys, JSON-s
+  - at: 2026-12-21T21:09:44.143Z
+    from: in_review
+    to: verified
+    reason: tester, security_engineer passed
+  - at: 2026-12-21T21:11:14.614Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T21:15:37.559Z
+    from: merging
+    to: merged
+    reason: "PR #156, merged on the forge"
+  - at: 2026-12-21T21:15:38.869Z
+    from: merged
+    to: done

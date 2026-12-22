@@ -1,0 +1,190 @@
+id: S-008
+epic: E-10
+title: Streaming iter_json_array reader and realdata test scaffolding
+description: |
+  In src/agentmem/eval/datasets/_common.py add `iter_json_array(path, how_to_download) ->
+  Iterator[Any]`, which reads blocks with `json.JSONDecoder.raw_decode`, holds one element in memory
+  and raises `DatasetError` with the path and offset on bad input; `read_records()` stays. Add the
+  `realdata` marker to `[tool.pytest.ini_options].markers` in pyproject.toml (not to the `addopts`
+  deselection) and `tests/eval/conftest.py` with the `real_data(relative)` fixture, which resolves
+  `eval/data/<relative>` from the repo root and calls `pytest.skip("real dataset not present: …")`
+  when missing. See architecture §9.1 and §9.2, ADR-0008.
+acceptance_criteria:
+  - tests/eval/test_json_stream.py covers elements split across blocks, `]` and `,` inside strings, an empty array, a truncated file, a non-array top level and early stop.
+  - Bad input raises `DatasetError` carrying the path and offset.
+  - Only one element is held in memory at a time (early stop reads little of a large generated file).
+  - "`real_data` skips when the file is absent and returns the path when present; `uv run pytest -q` stays offline and fast."
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+  - security_engineer
+depends_on: []
+areas:
+  - src/agentmem/eval/datasets/_common.py
+  - pyproject.toml
+  - tests/eval/conftest.py
+  - tests/eval/test_json_stream.py
+risk: low
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-1
+branch: mozart/S-008-streaming-iter-json-array-reader-and-rea
+session:
+  harness: claude-code
+  id: 1280d2bc-2edd-46db-bd73-51281b9f6fef
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-008
+attempts: []
+review_cycles: 1
+reviews:
+  - at: 2026-12-21T21:02:25.190Z
+    cycle: 0
+    role: security_engineer
+    agent: security-engineer
+    run: R-000437
+    verdict: pass
+    summary: Reviewed S-008 diff (streaming iter_json_array, realdata pytest marker, real_data fixture, and tests); ruff security/lint checks passed. No exploitable or blocking issues found; three low-severity hardening findings reported.
+    findings:
+      - "low: src/agentmem/eval/datasets/_common.py:143 - Unhandled ValueError on huge JSON integers: decoder.raw_decode() raises bare ValueError (not json.JSONDecodeError) when an integer exceeds Python's sys.int_max_str_digits (4300 digits by default). Unlike read_records() on line 48, iter_json_array() only catches json.JSONDecodeError and RecursionError, so a crafted or corrupt file with a >4300-digit integer leaks an unhandled ValueError without path or offset. Fix: add `except ValueError as error: raise fail(f\"invalid JSON ({error})\", base + start) from error` after `except json.JSONDecodeError` (or alongside RecursionError)."
+      - "low: src/agentmem/eval/datasets/_common.py:145 - Unbounded buffer and grow doubling on corrupt/oversized elements: grow doubles without cap on decode retries and on end == len(buffer), and buffer = buffer[start:] + block grows unboundedly on a huge or unclosed element (e.g., missing quote early in a 2.7 GB file), risking OOM despite the streaming contract. Fix: consider adding an optional max_element_chars parameter (defaulting to a generous bound) to fail fast with DatasetError instead of buffering an entire multi-GB file, while keeping geometric growth bounded below that limit."
+      - "low: tests/eval/conftest.py:19 - Missing path-containment check in real_data fixture: real_data(relative) joins repo_root / 'eval' / 'data' / relative without validating against absolute paths, '..' segments, or symlinks escaping eval/data/, unlike download_file() in _common.py. Fix: optionally validate with Path(relative).is_absolute(), '..' in parts, and resolved.is_relative_to(root) before checking is_file()."
+  - at: 2026-12-21T21:03:51.421Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000436
+    verdict: fail
+    summary: Found a real streaming bug in iter_json_array where decimal and scientific-notation numbers split across block boundaries yield a truncated integer and then raise DatasetError; added failing regression tests in tests/eval/test_json_stream_s008_tester.py (commit ffb6aab).
+    findings:
+      - "AC 'elements split across blocks' / src/agentmem/eval/datasets/_common.py (iter_json_array): json.JSONDecoder.raw_decode stops before '.', 'e', or 'E' when the rest of a float/exponent number is in the next block (e.g. raw_decode('[1.', 1) -> (1, 2), raw_decode('[1e', 1) -> (1, 2)). Because end < len(buffer), 'if end == len(buffer) and fill():' does not refill, so iter_json_array yields the truncated integer and raises \"DatasetError: ... expected ',' or ']' at offset 2\". Reproduces in all 7 cases of test_decimal_and_exponent_numbers_split_across_blocks ([0.5], [-0.5], [1e5], [1.5e+2], [1.5e-2], [100E+3], [1e+2, 1e-2, -0, 0.5, 1234567890])."
+      - "AC 'Bad input raises DatasetError carrying the path and offset' / src/agentmem/eval/datasets/_common.py (iter_json_array): on invalid UTF-8 past Python's 8 KiB read chunk (byte 10001), DatasetError wraps UnicodeDecodeError without an explicit file offset; the reported 'position 1809' is chunk-relative (10001 - 8192) rather than the file offset."
+  - at: 2026-12-21T21:06:29.425Z
+    cycle: 1
+    role: security_engineer
+    agent: security-engineer
+    run: R-000441
+    verdict: pass
+    summary: Reviewed S-008 changes across _common.py, pyproject.toml, conftest.py, and the two test files; ruff (with S rules) passed and no exploitable security issues were found. Recorded three low-severity hardening findings.
+    findings:
+      - "low — src/agentmem/eval/datasets/_common.py:160 — grow doubles without a cap on retries (lines 163 and 172) and single-element buffering is unbounded. A corrupted or crafted file with an unclosed element or a number followed only by characters in _NUMBER_TAIL ('.eE+-') causes iter_json_array to read the entire remaining file into memory with increasingly large single read allocations. (Also, file is opened in 'rb' mode, so block_chars actually counts bytes rather than characters.) Fix: cap grow at a reasonable ceiling (e.g., min(grow * 2, _MAX_BLOCK_BYTES)) and, if untrusted dataset files are ever supported, enforce an optional max_element_bytes limit."
+      - "low — src/agentmem/eval/datasets/_common.py:162 — Python 3.11+ raises plain ValueError (not json.JSONDecodeError) when a JSON integer exceeds sys.set_int_max_str_digits (default 4300). Unlike read_records(), iter_json_array() only catches json.JSONDecodeError and RecursionError, so an oversized integer escapes as a raw ValueError without the path and offset. Fix: catch ValueError after json.JSONDecodeError inside the raw_decode block and raise fail(f'invalid JSON ({error})', base + start) from error."
+      - "low — tests/eval/conftest.py:18 — real_data(relative) joins repo_root / 'eval' / 'data' / relative without validating that the resolved path stays below eval/data/ (absolute paths, '..', or escaping symlinks are accepted). This is test-only code so not exploitable, but inconsistent with download_file(). Fix: reject relative paths that are absolute, contain '..', or resolve outside (repo_root / 'eval' / 'data').resolve(), matching download_file()."
+  - at: 2026-12-21T21:12:02.051Z
+    cycle: 1
+    role: tester
+    agent: tester
+    run: R-000443
+    verdict: pass
+    summary: Verified all S-008 acceptance criteria, edge cases, lint, format, mypy, and tests. All 41 S-008 tests pass; the 7 failures in the full suite are sandbox-only errors (uv build, loopback socket, git check-ignore, and subprocess pytest scanning /private).
+    findings: []
+notes:
+  - at: 2026-12-21T21:03:51.425Z
+    kind: findings
+    text: |-
+      From the tester (tester): Found a real streaming bug in iter_json_array where decimal and scientific-notation numbers split across block boundaries yield a truncated integer and then raise DatasetError; added failing regression tests in tests/eval/test_json_stream_s008_tester.py (commit ffb6aab).
+      - AC 'elements split across blocks' / src/agentmem/eval/datasets/_common.py (iter_json_array): json.JSONDecoder.raw_decode stops before '.', 'e', or 'E' when the rest of a float/exponent number is in the next block (e.g. raw_decode('[1.', 1) -> (1, 2), raw_decode('[1e', 1) -> (1, 2)). Because end < len(buffer), 'if end == len(buffer) and fill():' does not refill, so iter_json_array yields the truncated integer and raises "DatasetError: ... expected ',' or ']' at offset 2". Reproduces in all 7 cases of test_decimal_and_exponent_numbers_split_across_blocks ([0.5], [-0.5], [1e5], [1.5e+2], [1.5e-2], [100E+3], [1e+2, 1e-2, -0, 0.5, 1234567890]).
+      - AC 'Bad input raises DatasetError carrying the path and offset' / src/agentmem/eval/datasets/_common.py (iter_json_array): on invalid UTF-8 past Python's 8 KiB read chunk (byte 10001), DatasetError wraps UnicodeDecodeError without an explicit file offset; the reported 'position 1809' is chunk-relative (10001 - 8192) rather than the file offset.
+    delivered: true
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: iter_json_array now keeps decimal and exponent numbers whole when they are split across blocks, and reports the file byte offset for invalid UTF-8. Full suite, ruff and mypy are clean.
+files_changed:
+  - pyproject.toml
+  - src/agentmem/eval/datasets/_common.py
+  - tests/eval/conftest.py
+  - tests/eval/test_json_stream.py
+  - tests/eval/test_json_stream_s008_tester.py
+merged_sha: da5717e6516fa61ddd01a1efaddba92e80099984
+pr:
+  number: 157
+  url: https://github.com/dbracewell/agentmem/pull/157
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157121234591
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157121199173
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157121234543
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157121199762
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157121234138
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157121199931
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157121234522
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157121199603
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157121233880
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157121199600
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901027188/job/157122860493
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50901017970/job/157122714933
+  review: none
+  head_sha: 36fdb599101c1d758346734ef9c3fd4c7e362456
+  pushed_at: 2026-12-21T21:16:18.519Z
+  ci_failures: 0
+issue:
+  number: 149
+  url: https://github.com/dbracewell/agentmem/issues/149
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.932Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T20:59:12.857Z
+    from: ready
+    to: in_progress
+    reason: engineer-3
+  - at: 2026-12-21T21:01:25.537Z
+    from: in_progress
+    to: in_review
+    reason: Added streaming iter_json_array (DatasetError with path and offset on bad input), the realdata marker, and the real_data fixture with 28 tests. Full suite, ruff and mypy are clean.
+  - at: 2026-12-21T21:03:51.425Z
+    from: in_review
+    to: changes_requested
+    reason: tester failed
+  - at: 2026-12-21T21:03:51.435Z
+    from: changes_requested
+    to: in_progress
+    reason: fix by engineer-1
+  - at: 2026-12-21T21:05:29.229Z
+    from: in_progress
+    to: in_review
+    reason: iter_json_array now keeps decimal and exponent numbers whole when they are split across blocks, and reports the file byte offset for invalid UTF-8. Full suite, ruff and mypy are clean.
+  - at: 2026-12-21T21:12:02.057Z
+    from: in_review
+    to: verified
+    reason: tester, security_engineer passed
+  - at: 2026-12-21T21:15:38.892Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T21:20:06.977Z
+    from: merging
+    to: merged
+    reason: "PR #157, merged on the forge"
+  - at: 2026-12-21T21:20:08.398Z
+    from: merged
+    to: done

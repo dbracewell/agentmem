@@ -25,3 +25,11 @@ agentmem.toml
 .mozart/lock
 .mozart/cache/
 .mozart-result.json
+.mozart/runs/
+.mozart/reports/
+.mozart/chat/
+.mozart/pm-chat.jsonl
+.mozart/events.jsonl
+.mozart/memory/learnings.jsonl
+.DS_Store
+eval/runs/
