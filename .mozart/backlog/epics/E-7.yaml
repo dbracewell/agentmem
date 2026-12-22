@@ -1,0 +1,10 @@
+id: E-7
+title: Confidence decay and ablation flags
+description: >
+  Confidence decay of unreferenced, uncorroborated claims (half-life, archive below a threshold as a
+  new archived version, logged, off by default), and the research ablation flags --disable-gardener
+  (append-only), --overwrite-only (in-place UPDATE, ablation only) and --tiering-mode, with a
+  RunManifest (config hash, flags, model ids, seed, git sha) recorded for every run in the runs table.
+  Owns gardener/decay.py and the manifest in config.py. docs/ablations.md.
+features: [F-8, F-12]
+risk: medium

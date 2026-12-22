@@ -1,0 +1,142 @@
+id: S-004
+epic: E-11
+title: Count extraction failures in the eval adapter and summary
+description: |
+  In src/agentmem/ingest/pipeline.py add `ExtractionFailed(RuntimeError)`, raised by
+  `ClaimExtractionStep` instead of a bare `RuntimeError`; the chunk stays pending and
+  `add_observation` still raises. In eval/baselines/agentmem_adapter.py `ingest()` catches it per
+  piece, counts it and carries on; if every piece of an item failed it raises `ExtractionFailed`
+  with the first message so the item is an error. Add `ingest_stats() -> dict[str, int]`
+  (`extraction_chunks`, `extraction_failed`). In eval/harness.py, if the system has `ingest_stats()`
+  (checked with `getattr`; the `MemorySystem` protocol is unchanged), add its values to
+  `summary.json`. See architecture §10.1 (story 4) and §10.3.
+acceptance_criteria:
+  - A run where the scripted extraction model always fails reports `extraction_failed > 0` in summary.json and per-item errors, not a clean summary.
+  - An item with some failed pieces still ingests the rest and counts the failures.
+  - Systems without `ingest_stats()` (the vector RAG baseline) produce the same summary as before.
+  - "`add_observation` still raises on extraction failure and the chunk stays pending."
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-001
+  - S-002
+areas:
+  - src/agentmem/ingest/pipeline.py
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - src/agentmem/eval/harness.py
+  - tests/eval/test_agentmem_adapter.py
+  - tests/eval/test_harness.py
+  - tests/ingest/
+risk: medium
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-3
+branch: mozart/S-004-count-extraction-failures-in-the-eval-ad
+session:
+  harness: claude-code
+  id: b0f2021e-9f60-4936-8d63-6bbc3cc8503e
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-004
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-21T21:20:59.420Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000446
+    verdict: pass
+    summary: Verified all four S-004 acceptance criteria across pipeline.py, engine.py, agentmem_adapter.py, and harness.py. Added and committed 9 tests (commit 14b4e9a) covering ExtractionFailed on LLMError/invalid output, pending chunk retry, add_observation raising ExtractionFailed, VectorRAG legacy summary keys, callable vs non-callable ingest_stats, cross-reset accumulation, and grouped benchmark failure reporting; all targeted tests, ruff, format check, and mypy pass (7 unrelated sandbox-only failures in the full suite).
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Added ExtractionFailed in the ingest pipeline; the adapter counts per-piece failures, raises when every piece of an item fails, and exposes ingest_stats(); the harness adds those stats to summary.json when the system has them.
+files_changed:
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - src/agentmem/eval/harness.py
+  - src/agentmem/ingest/pipeline.py
+  - tests/eval/test_agentmem_adapter.py
+merged_sha: 97b279bce28166422a6c0d103b56a6bc91548377
+pr:
+  number: 158
+  url: https://github.com/dbracewell/agentmem/pull/158
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157124817501
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157124793534
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157124817672
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157124793195
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157124817163
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157124793601
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157124817386
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157124793724
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157124817357
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157124793632
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902072587/job/157126315819
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50902065819/job/157126388301
+  review: none
+  head_sha: 824125cb740a49b22c16f1b1980bd04cf2b067bc
+  pushed_at: 2026-12-21T21:21:42.976Z
+  ci_failures: 0
+issue:
+  number: 145
+  url: https://github.com/dbracewell/agentmem/issues/145
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.916Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T21:15:38.911Z
+    from: ready
+    to: in_progress
+    reason: engineer-3
+  - at: 2026-12-21T21:17:48.714Z
+    from: in_progress
+    to: in_review
+    reason: Added ExtractionFailed in the ingest pipeline; the adapter counts per-piece failures, raises when every piece of an item fails, and exposes ingest_stats(); the harness adds those stats to summary.json
+  - at: 2026-12-21T21:20:59.427Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-21T21:20:59.442Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T21:25:55.864Z
+    from: merging
+    to: merged
+    reason: "PR #158, merged on the forge"
+  - at: 2026-12-21T21:25:57.386Z
+    from: merged
+    to: done

@@ -1,0 +1,143 @@
+id: S-017
+epic: E-12
+title: Wire source context into ingestion and the eval adapter
+description: |
+  Add SourceConfig.project (1-100 chars, stripped) in config.py. In ingest/pipeline.py ClaimExtractionStep
+  build a SourceContext per document (path from metadata path or source, else relative to the source
+  root; kind from detect_kind; project from SourceConfig.project, metadata project, project_for_root
+  cached per source id, then the root directory name; no context for observations without a file-like
+  path). Pass settings.sources in from engine.py. In the adapter's ingest() group inputs by the first
+  segment of source, call project_name on the newest version of each path and pass
+  metadata path and project to add_observation. See architecture §11.2 and ADR-0013.
+acceptance_criteria:
+  - A file in a source with project = "X" and one without get the configured project and the directory name or README heading respectively.
+  - An observation with metadata.path gets a context; one without does not.
+  - A scripted extraction model receives repo/serve.py and Lanternfish in its prompt for drift-style inputs; LongMemEval and LoCoMo inputs are unchanged.
+estimate: 3
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-016
+  - S-015
+areas:
+  - src/agentmem/config.py
+  - src/agentmem/engine.py
+  - src/agentmem/ingest/pipeline.py
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - tests/ingest/test_pipeline_context.py
+  - tests/eval/test_agentmem_adapter.py
+risk: medium
+accepted_risks:
+  - S-018
+follow_ups: []
+status: done
+assignee: engineer-3
+branch: mozart/S-017-wire-source-context-into-ingestion-and-t
+session:
+  harness: claude-code
+  id: abe5de59-9056-463e-bc47-d2a42f0b0a30
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-017
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-22T01:22:27.543Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000497
+    verdict: pass
+    summary: Verified all S-017 acceptance criteria against the implementation and added end-to-end tests for engine wiring, observation prompts, project precedence/caching, newest README selection, group isolation, split files, and unchanged LongMemEval/LoCoMo prompts (committed as 465637c). Full pytest had 2438 passed with only 8 sandbox-environment failures; all 40 S-017 tests, ruff check, ruff format --check, and mypy passed.
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Added SourceConfig.project, per-document SourceContext in ClaimExtractionStep (sources passed from engine), and adapter grouping that passes path/project metadata for path-like sources; tests added.
+files_changed:
+  - src/agentmem/config.py
+  - src/agentmem/engine.py
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - src/agentmem/ingest/pipeline.py
+  - tests/eval/test_agentmem_adapter.py
+  - tests/ingest/test_pipeline_context.py
+merged_sha: 32f2822efbd8585064e94485306e473e412a95cc
+pr:
+  number: 178
+  url: https://github.com/dbracewell/agentmem/pull/178
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157267168115
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157267133868
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157267167987
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157267133273
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157267167972
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157267133898
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157267167991
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157267133855
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157267167501
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157267133754
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944099078/job/157268376552
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50944088601/job/157268443732
+  review: none
+  head_sha: 465637cf73246cfdff82cdf8ce03a9e5ecc5abd4
+  pushed_at: 2026-12-22T01:23:13.037Z
+  ci_failures: 0
+issue:
+  number: 172
+  url: https://github.com/dbracewell/agentmem/issues/172
+  status: done
+  sprint: sprint-02
+history:
+  - at: 2026-12-22T00:55:33.915Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-22T01:16:38.246Z
+    from: ready
+    to: in_progress
+    reason: engineer-3
+  - at: 2026-12-22T01:19:37.099Z
+    from: in_progress
+    to: in_review
+    reason: Added SourceConfig.project, per-document SourceContext in ClaimExtractionStep (sources passed from engine), and adapter grouping that passes path/project metadata for path-like sources; tests added.
+  - at: 2026-12-22T01:22:27.556Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-22T01:22:27.566Z
+    from: verified
+    to: merging
+  - at: 2026-12-22T01:26:46.244Z
+    from: merging
+    to: merged
+    reason: "PR #178, merged on the forge"
+  - at: 2026-12-22T01:26:47.738Z
+    from: merged
+    to: done

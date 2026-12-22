@@ -1,0 +1,11 @@
+id: E-1
+title: Foundation and bitemporal store
+description: >
+  Project skeleton (uv, src/agentmem, pytest, ruff), Settings and domain models, embedders
+  (HashingEmbedder, fastembed), and the DuckDB store behind the Store protocol: repeatable migrations,
+  documents/chunks, entities + aliases, immutable claim versions with valid and transaction time,
+  provenance, brute-force vector search, and the bitemporal queries (current state, as-of valid time,
+  as-known-at transaction time, timelines with SUPERSEDED_BY). Owns store/, embed/, config.py,
+  models.py, clock.py, ids.py. See architecture §3 and ADR-0001, ADR-0002. Done.
+features: [F-1, F-2]
+risk: medium

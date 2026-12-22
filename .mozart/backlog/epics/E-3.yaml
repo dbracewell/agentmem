@@ -1,0 +1,11 @@
+id: E-3
+title: Claim extraction and entity-resolution gate
+description: >
+  LLMClient protocol with an OpenAI-compatible HTTP client (llama-server, Ollama) and ScriptedLLM for
+  tests; ClaimExtractor producing Pydantic v2 ExtractedClaim (subject, predicate, object,
+  temporal_anchor) with retry and logged rejects; temporal anchor parsing with precision; the
+  PredicateRegistry (predicates.toml: synonyms, cardinality); and the EntityResolver gate
+  (exact/alias, lexical, vector cosine above configurable thresholds, else create). Fully offline.
+  Owns llm/ and extract/. ADR-0003.
+features: [F-4]
+risk: medium

@@ -1,0 +1,171 @@
+id: S-012
+epic: E-10
+title: Fill SHA-256 pins and test the check-before-replace download path
+description: |
+  Compute SHA-256 digests of the real files in eval/data/ offline and fill `SHA256` in
+  src/agentmem/eval/datasets/longmemeval.py (`oracle`, `s`, `m`), locomo.py and graphrag_bench.py
+  (keys `Corpus/medical.json`, `Corpus/novel.json`, `Questions/medical_questions.json`,
+  `Questions/novel_questions.json`). Download URLs stay the same. Add tests/eval/test_dataset_pins.py
+  (offline) with a mocked `httpx` transport, and tests/eval/realdata/test_pins_real.py (marker
+  `realdata` for small files, `bench` for `s` and `m`). See architecture §9.1 and §9.2, ADR-0008.
+acceptance_criteria:
+  - No pin is empty or malformed (64 lowercase hex characters).
+  - A wrong digest from the mocked transport raises `DatasetError`, writes no target file and removes the `.part` file; a right digest replaces the target.
+  - Local file hashes match the pins (small files under `realdata`; `s` and `m` under `bench`, which the default run deselects).
+  - Hashing the full `s` and `m` files is not part of the default `uv run pytest -q`.
+estimate: 2
+roles:
+  - engineer
+needs:
+  - tester
+  - security_engineer
+depends_on:
+  - S-009
+  - S-010
+  - S-011
+areas:
+  - src/agentmem/eval/datasets/longmemeval.py
+  - src/agentmem/eval/datasets/locomo.py
+  - src/agentmem/eval/datasets/graphrag_bench.py
+  - src/agentmem/eval/datasets/_common.py
+  - tests/eval/test_dataset_pins.py
+  - tests/eval/realdata/test_pins_real.py
+risk: low
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-1
+branch: mozart/S-012-fill-sha-256-pins-and-test-the-check-bef
+session:
+  harness: claude-code
+  id: 93f5930f-99d3-4e6a-ba23-95326091717b
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-012
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-21T22:03:56.368Z
+    cycle: 0
+    role: security_engineer
+    agent: security-engineer
+    run: R-000477
+    verdict: pass
+    summary: Reviewed S-012's 8 SHA-256 dataset pins, conftest fixture, and offline/realdata pin tests. No exploitable security issues found; check-before-replace downloads enforce HTTPS, path containment, size caps, private temp files, digest checks before atomic replace, and .part cleanup. Noted two low-severity hardening improvements and one minor test-coverage note.
+    findings:
+      - "low: tests/eval/conftest.py:9 - Autouse fixture _unpinned_downloads disables SHA-256 pinning across all of tests/eval/ by default unless a module sets KEEP_PINS = True. New tests that forget KEEP_PINS silently skip pin enforcement, and existing assertions in tests/eval/test_dataset_downloads.py (lines 315-317) now test fixture-cleared values instead of real module pins. Fix: Update the obsolete unset-pin assertions in tests/eval/test_dataset_downloads.py and apply unpinning only via an explicit fixture or marker on mocked-download tests that serve synthetic bodies, keeping real pins active by default."
+      - "low: src/agentmem/eval/datasets/longmemeval.py:75 - SHA256.get(variant) (and SHA256.get(name) in src/agentmem/eval/datasets/graphrag_bench.py:187) fails open by passing sha256=None and skipping verification if a future variant/subset is added without a corresponding pin or if the dict entry is removed. All current keys are populated and validated by test_pins_are_well_formed. Fix: Require a pin by using SHA256[variant] / SHA256[name] (or raising DatasetError when missing) unless an explicit opt-out is provided."
+      - "low: tests/eval/test_dataset_pins.py:69 - test_longmemeval_right_digest_replaces_target and test_graphrag_right_digest_replaces_target do not pre-create an existing file or assert no leftover .part files, and test_graphrag_wrong_digest_writes_nothing / test_graphrag_right_digest_replaces_target do not close httpx.Client. Fix: Pre-seed target files with old bytes, assert no *.part files remain after replacement, and wrap httpx.Client in a with block."
+  - at: 2026-12-21T22:05:29.332Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000476
+    verdict: pass
+    summary: Verified all 8 SHA-256 pins match local files via shasum and pytest (realdata and bench), default pytest deselects s and m, ruff/mypy pass, and added complementary offline pin-enforcement tests for all longmemeval variants and both graphrag_bench subsets (committed as 50eb46e).
+    findings: []
+notes:
+  - at: 2026-12-21T21:59:57.418Z
+    kind: answer
+    text: "The human allowed `shasum -a 256 eval/data/longmemeval/longmemeval_oracle.json eval/data/longmemeval/longmemeval_s_cleaned.json eval/data/longmemeval/longmemeval_m_cleaned.json eval/data/locomo/locomo10.json eval/data/graphrag_bench/Corpus/medical.json eval/data/graphrag_bench/Corpus/novel.json eval/data/graphrag_bench/Questions/medical_questions.json eval/data/graphrag_bench/Questions/novel_questions.json`: you may run it now."
+    delivered: true
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Filled all 8 SHA-256 pins (longmemeval oracle/s/m, locomo, 4 graphrag files) and added offline mocked-transport pin tests plus realdata/bench hash-vs-pin tests; real files match the pins.
+files_changed:
+  - src/agentmem/eval/datasets/graphrag_bench.py
+  - src/agentmem/eval/datasets/locomo.py
+  - src/agentmem/eval/datasets/longmemeval.py
+  - tests/eval/conftest.py
+  - tests/eval/realdata/test_pins_real.py
+  - tests/eval/test_dataset_pins.py
+merged_sha: 9e7eb307c28e4adfb490b4713de97e761a17cfdc
+pr:
+  number: 166
+  url: https://github.com/dbracewell/agentmem/pull/166
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157170183763
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157170147194
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157170183631
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157170147004
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157170183660
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157170147693
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157170183718
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157170147388
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157170183256
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157170147401
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915326769/job/157171676416
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50915315966/job/157171514803
+  review: none
+  head_sha: 8ba945526e0380bbfb561504f8926fc8595266d9
+  pushed_at: 2026-12-21T22:32:15.138Z
+  ci_failures: 0
+issue:
+  number: 154
+  url: https://github.com/dbracewell/agentmem/issues/154
+  status: done
+  sprint: sprint-01
+history:
+  - at: 2026-12-21T20:57:25.948Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-21T21:55:05.843Z
+    from: ready
+    to: in_progress
+    reason: engineer-3
+  - at: 2026-12-21T21:55:24.080Z
+    from: in_progress
+    to: blocked
+    reason: engineer-3 needs shasum -a 256 eval/data/longmemeval/longmemeval_oracle.json eval/data/longmemeval/longmemeval_s_cleaned.json eval/data/longmemeval/longmemeval_m_cleaned.json eval/data/locomo/locomo10.json eval/data/graphrag_bench/Corpus/medical.json eval/data/graphrag_bench/Corpus/novel.json eval/data/graphrag_bench/Questions/medical_questions.json eval/data/graphrag_bench/Questions/novel_questions.json
+  - at: 2026-12-21T21:59:57.418Z
+    from: blocked
+    to: ready
+    reason: allowed shasum -a 256 eval/data/longmemeval/longmemeval_oracle.json eval/data/longmemeval/longmemeval_s_cleaned.json eval/data/longmemeval/longmemeval_m_cleaned.json eval/data/locomo/locomo10.json eval/data/graphrag_bench/Corpus/medical.json eval/data/graphrag_bench/Corpus/novel.json eval/data/graphrag_bench/Questions/medical_questions.json eval/data/graphrag_bench/Questions/novel_questions.json
+  - at: 2026-12-21T21:59:57.440Z
+    from: ready
+    to: in_progress
+    reason: engineer-1
+  - at: 2026-12-21T22:02:43.259Z
+    from: in_progress
+    to: in_review
+    reason: Filled all 8 SHA-256 pins (longmemeval oracle/s/m, locomo, 4 graphrag files) and added offline mocked-transport pin tests plus realdata/bench hash-vs-pin tests; real files match the pins.
+  - at: 2026-12-21T22:05:29.339Z
+    from: in_review
+    to: verified
+    reason: tester, security_engineer passed
+  - at: 2026-12-21T22:31:32.457Z
+    from: verified
+    to: merging
+  - at: 2026-12-21T22:35:47.425Z
+    from: merging
+    to: merged
+    reason: "PR #166, merged on the forge"
+  - at: 2026-12-21T22:35:49.455Z
+    from: merged
+    to: done

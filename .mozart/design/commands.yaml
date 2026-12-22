@@ -1,0 +1,8 @@
+# Commands Mozart runs in every story worktree. Requires `uv` (https://docs.astral.sh/uv/) and Python >= 3.11.
+# `lint` deliberately stays `ruff check` only: once S-050 merges, CI's `ci-ok` job enforces
+# `ruff format --check` and `mypy` on every PR (ADR-0007). Engineers run `uv run ruff format .`
+# and `uv run mypy` locally before they push.
+setup: uv sync --extra dev
+test: uv run pytest -q
+lint: uv run ruff check src tests
+run: uv run agentmem --help

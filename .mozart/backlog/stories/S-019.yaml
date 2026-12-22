@@ -1,0 +1,157 @@
+id: S-019
+epic: E-12
+title: engine.answer with source fallback, adapter, CLI flag, docs and drift golden test
+description: |
+  Add MemoryEngine.answer(query, k, as_of, known_at, synthesizer) in engine.py implementing the
+  two-pass flow of ADR-0012 §1 for modes auto, always and off, and have search() with a synthesis model
+  call it. Make the adapter's answer_with_citations call engine.answer and fill explain()'s
+  source_fallback, best_claim_score and cited_paths. In cli.py add --source-fallback and print the two
+  fields in query --debug. Update docs/ablations.md, docs/usage.md and agentmem.example.toml. Add the
+  offline drift golden test. See architecture §11.3, §11.4 and ADR-0012.
+acceptance_criteria:
+  - off makes one call and shows no passages; always makes one call with passages; auto with a well-matching claim and answerable true makes one call; low score or answerable false adds passages and sets source_fallback.
+  - The drift golden test answers port-current with 9200, cites the newest repo/serve.py, never shows the 8710 chunk, and with source_fallback off returns the no-answer reply and counts 0 fallback answers in summary.json.
+  - --source-fallback reaches settings.ablation and manifest.json flags, and the summary counts fallback answers.
+  - Docs and the example config describe the flag, the three modes, the [query] keys and [[sources]] project.
+estimate: 5
+roles:
+  - engineer
+needs:
+  - tester
+depends_on:
+  - S-018
+  - S-017
+areas:
+  - src/agentmem/engine.py
+  - src/agentmem/cli.py
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - docs/ablations.md
+  - docs/usage.md
+  - agentmem.example.toml
+  - tests/test_engine_answer.py
+  - tests/eval/test_drift_port.py
+  - tests/cli/test_flags.py
+risk: medium
+accepted_risks: []
+follow_ups: []
+status: done
+assignee: engineer-2
+branch: mozart/S-019-engine-answer-with-source-fallback-adapt
+session:
+  harness: claude-code
+  id: 6811aa16-1fb1-4728-abf7-01b644b2c5d9
+  cwd: /Users/david/prj/AgentMem/.worktrees/S-019
+attempts: []
+review_cycles: 0
+reviews:
+  - at: 2026-12-22T01:40:19.846Z
+    cycle: 0
+    role: tester
+    agent: tester
+    run: R-000500
+    verdict: pass
+    summary: Verified all S-019 acceptance criteria, implementation, docs, and drift golden test; added and committed tests covering query --debug output, env override, adapter reset clearing, and MemoryEngine.answer edge cases.
+    findings: []
+notes: []
+questions: []
+awaiting_human: false
+permission_requests: []
+summary: Added MemoryEngine.answer (off/always/auto two-pass source fallback), routed search() and the eval adapter through it, filled explain()'s fallback fields, added --source-fallback and query --debug output, updated docs and the example config, and added engine, CLI-flag and drift golden tests.
+files_changed:
+  - agentmem.example.toml
+  - docs/ablations.md
+  - docs/usage.md
+  - src/agentmem/cli.py
+  - src/agentmem/engine.py
+  - src/agentmem/eval/baselines/agentmem_adapter.py
+  - tests/cli/test_flags.py
+  - tests/eval/test_agentmem_adapter.py
+  - tests/eval/test_agentmem_adapter_s078_tester.py
+  - tests/eval/test_drift_port.py
+  - tests/test_engine_answer.py
+merged_sha: debffea2a3f55e1e78e60a1c88cf8d15085020a1
+pr:
+  number: 180
+  url: https://github.com/dbracewell/agentmem/pull/180
+  state: merged
+  rollup: success
+  checks:
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157276483025
+    - name: CI / lint
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157276457774
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157276482557
+    - name: CI / typecheck
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157276458078
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157276483318
+    - name: CI / test (3.11)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157276458040
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157276482989
+    - name: CI / test (3.13)
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157276458225
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157276482958
+    - name: CI / build
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157276458123
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946897156/job/157277779989
+    - name: CI / ci-ok
+      state: success
+      url: https://github.com/dbracewell/agentmem/actions/runs/50946889391/job/157277647243
+  review: none
+  head_sha: 781aa8002df874f5dfde5ab4fd032cee7141cadb
+  pushed_at: 2026-12-22T01:41:04.132Z
+  ci_failures: 0
+issue:
+  number: 174
+  url: https://github.com/dbracewell/agentmem/issues/174
+  status: done
+  sprint: sprint-02
+history:
+  - at: 2026-12-22T00:55:33.923Z
+    from: draft
+    to: ready
+    reason: backlog validated
+  - at: 2026-12-22T01:31:05.366Z
+    from: ready
+    to: in_progress
+    reason: engineer-2
+  - at: 2026-12-22T01:37:06.430Z
+    from: in_progress
+    to: in_review
+    reason: Added MemoryEngine.answer (off/always/auto two-pass source fallback), routed search() and the eval adapter through it, filled explain()'s fallback fields, added --source-fallback and query --debug out
+  - at: 2026-12-22T01:40:19.854Z
+    from: in_review
+    to: verified
+    reason: tester passed
+  - at: 2026-12-22T01:40:19.865Z
+    from: verified
+    to: merging
+  - at: 2026-12-22T01:43:28.518Z
+    from: merging
+    to: verified
+    reason: 'merge failed, trying again in 30s: gh pr view 180 failed (1): Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
+  - at: 2026-12-22T01:43:58.569Z
+    from: verified
+    to: merging
+  - at: 2026-12-22T01:44:23.591Z
+    from: merging
+    to: merged
+    reason: "PR #180, merged on the forge"
+  - at: 2026-12-22T01:44:25.087Z
+    from: merged
+    to: done
