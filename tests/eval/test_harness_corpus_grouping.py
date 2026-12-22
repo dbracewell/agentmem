@@ -7,8 +7,9 @@ from agentmem.eval.types import BenchInput, BenchItem, Verdict
 from agentmem.models import QueryType
 
 
-def item(item_id: str, corpus: str) -> BenchItem:
+def item(item_id: str, corpus: str, group: str | None = None) -> BenchItem:
     return BenchItem(
+        group=group,
         item_id=item_id,
         inputs=(BenchInput(text=corpus, at=datetime(2025, 1, 1, tzinfo=UTC), source=corpus),),
         question=f"question {item_id}",
@@ -59,7 +60,8 @@ def lines(tmp_path, benchmark):
 
 def test_one_corpus_is_ingested_once(tmp_path):
     system = FakeSystem()
-    result = run(tmp_path, "graphrag-bench", [item(f"q{n}", "A") for n in range(5)], system)
+    items = [item(f"q{n}", "A", "A") for n in range(5)]
+    result = run(tmp_path, "graphrag-bench", items, system)
 
     assert system.resets == 1
     assert system.ingests == ["A"]
@@ -69,22 +71,22 @@ def test_one_corpus_is_ingested_once(tmp_path):
     assert result.summary["answered"] == 5
 
 
-def test_two_corpora_answer_against_their_own_corpus_in_original_order(tmp_path):
+def test_only_consecutive_items_of_a_group_share_an_ingest(tmp_path):
     system = FakeSystem()
-    items = [item("q1", "A"), item("q2", "B"), item("q3", "A"), item("q4", "B")]
+    items = [item("q1", "A", "A"), item("q2", "A", "A"), item("q3", "B", "B")]
+    items.append(item("q4", "A", "A"))
     result = run(tmp_path, "graphrag-bench", items, system)
 
-    assert system.resets == 2
-    assert system.ingests == ["A", "B"]
+    assert system.ingests == ["A", "B", "A"]
     written = lines(tmp_path, "graphrag-bench")
     assert [line["item_id"] for line in written] == ["q1", "q2", "q3", "q4"]
-    assert [line["prediction"] for line in written] == ["A", "B", "A", "B"]
+    assert [line["prediction"] for line in written] == ["A", "A", "B", "A"]
     assert result.summary["judge_correct"] == 4
 
 
 def test_limit_applies_before_grouping(tmp_path):
     system = FakeSystem()
-    items = [item("q1", "A"), item("q2", "B"), item("q3", "A")]
+    items = [item("q1", "A", "A"), item("q2", "B", "B"), item("q3", "B", "B")]
     result = run(tmp_path, "graphrag-bench", items, system, limit=2)
 
     assert system.ingests == ["A", "B"]
@@ -93,16 +95,16 @@ def test_limit_applies_before_grouping(tmp_path):
 
 def test_ingest_failure_is_recorded_for_that_corpus_only(tmp_path):
     system = FakeSystem(fail_ingest="A")
-    items = [item("q1", "A"), item("q2", "B"), item("q3", "A")]
+    items = [item("q1", "A", "A"), item("q2", "A", "A"), item("q3", "B", "B")]
     result = run(tmp_path, "graphrag-bench", items, system)
 
     written = lines(tmp_path, "graphrag-bench")
-    assert [line["error"] is None for line in written] == [False, True, False]
+    assert [line["error"] is None for line in written] == [False, False, True]
     assert "ingest broke" in written[0]["error"]
     assert result.summary["errors"] == 2
 
 
-def test_other_benchmarks_reset_and_ingest_per_item(tmp_path):
+def test_items_without_a_group_reset_and_ingest_per_item(tmp_path):
     system = FakeSystem()
     result = run(tmp_path, "longmemeval", [item(f"q{n}", "A") for n in range(3)], system)
 

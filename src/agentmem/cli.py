@@ -26,6 +26,7 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
+from agentmem.eval import commands as eval_commands
 from agentmem.eval import harness
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
@@ -137,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="memory system to benchmark (default: eval.system in the config)",
     )
     evaluate.set_defaults(run=_eval)
+    eval_commands.add_commands(commands)
     garden = commands.add_parser("garden", help="run the Gardener jobs")
     garden.add_argument(
         "--job", action="append", metavar="NAME", help=f"job to run (repeatable): {_job_help()}"

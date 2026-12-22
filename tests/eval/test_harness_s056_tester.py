@@ -11,8 +11,9 @@ from agentmem.eval.types import BenchInput, BenchItem, Verdict
 from agentmem.models import QueryType
 
 
-def item(item_id: str, corpus: str) -> BenchItem:
+def item(item_id: str, corpus: str, group: str | None = None) -> BenchItem:
     return BenchItem(
+        group=group,
         item_id=item_id,
         inputs=(BenchInput(text=corpus, at=datetime(2025, 1, 1, tzinfo=UTC), source=corpus),),
         question=f"question {item_id}",
@@ -170,8 +171,13 @@ def test_graphrag_bench_loader_two_subsets_preserves_order_and_corpora(tmp_path)
     system = RecordingSystem()
     _run(tmp_path, "graphrag-bench", graphrag_bench.load(data), system)
 
-    assert system.resets == 3
-    assert system.ingests == [("Corpus one",), ("Corpus two",), ("Novel corpus one",)]
+    assert system.resets == 4
+    assert system.ingests == [
+        ("Corpus one",),
+        ("Corpus two",),
+        ("Corpus one",),
+        ("Novel corpus one",),
+    ]
     rows = _results(tmp_path, "graphrag-bench")
     assert [row["item_id"] for row in rows] == ["q1", "q2", "q3", "n1"]
     assert [row["prediction"] for row in rows] == [
@@ -181,8 +187,8 @@ def test_graphrag_bench_loader_two_subsets_preserves_order_and_corpora(tmp_path)
         "Novel corpus one",
     ]
     summary = _summary_file(tmp_path)
-    assert summary["resets"] == 3
-    assert summary["ingests"] == 3
+    assert summary["resets"] == 4
+    assert summary["ingests"] == 4
     assert summary["judge_correct"] == 4
 
 
@@ -200,13 +206,13 @@ def test_longmemeval_summary_records_ungrouped_per_item_counts(tmp_path):
 
 def test_reset_failure_skips_ingest_for_that_corpus_only(tmp_path):
     system = RecordingSystem(fail_reset_on=1)
-    items = [item("q1", "A"), item("q2", "B"), item("q3", "A")]
+    items = [item("q1", "A", "A"), item("q2", "A", "A"), item("q3", "B", "B")]
     _run(tmp_path, "graphrag-bench", items, system)
 
     assert system.resets == 2
     assert system.ingests == [("B",)]
     rows = _results(tmp_path, "graphrag-bench")
-    assert [row["error"] is None for row in rows] == [False, True, False]
+    assert [row["error"] is None for row in rows] == [False, False, True]
     assert "reset broke" in rows[0]["error"]
     summary = _summary_file(tmp_path)
     assert summary["resets"] == 2
@@ -217,7 +223,7 @@ def test_reset_failure_skips_ingest_for_that_corpus_only(tmp_path):
 
 def test_answer_failure_does_not_reingest_or_abort_corpus(tmp_path):
     system = RecordingSystem(fail_answer_on="q2")
-    items = [item("q1", "A"), item("q2", "A"), item("q3", "A")]
+    items = [item("q1", "A", "A"), item("q2", "A", "A"), item("q3", "A", "A")]
     _run(tmp_path, "graphrag-bench", items, system)
 
     assert system.resets == 1
@@ -235,7 +241,7 @@ def test_limit_zero_on_graphrag_bench_does_not_reset_or_ingest(tmp_path):
     assert system.ingests == []
     assert _results(tmp_path, "graphrag-bench") == []
     summary = _summary_file(tmp_path)
-    assert summary["grouped_by_corpus"] is True
+    assert summary["grouped_by_corpus"] is False
     assert summary["resets"] == 0
     assert summary["ingests"] == 0
     assert summary["ingest_seconds"] == 0.0
