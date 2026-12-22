@@ -166,6 +166,12 @@ class ModelSettings(Section):
     timeout_seconds: PositiveFloat = 60.0
     max_tokens: PositiveInt = 1024
     temperature: NonNegativeFloat = 0.0
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    """The request field that carries ``max_tokens`` (some endpoints want the newer name)."""
+    send_temperature: bool = True
+    """``False`` leaves ``temperature`` out of the request."""
+    rate_limit_retries: NonNegativeInt = 5
+    """Retries after HTTP 429; ``0`` turns them off."""
     extra_body: dict[str, Any] = Field(default_factory=dict)
     """Extra JSON fields sent with every request (for example to turn thinking off)."""
 
@@ -191,7 +197,15 @@ class ModelSettings(Section):
 
 
 RESERVED_BODY_KEYS = frozenset(
-    {"model", "messages", "max_tokens", "temperature", "response_format", "stream"}
+    {
+        "model",
+        "messages",
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "response_format",
+        "stream",
+    }
 )
 _MAX_EXTRA_BODY_BYTES = 8 * 1024
 _MAX_EXTRA_BODY_DEPTH = 32
@@ -199,7 +213,7 @@ _MAX_MERGE_DEPTH = 64
 _INHERITING_TABLES = ("gardener", "synthesis", "judge", "frontier")
 _CREDENTIAL_KEYS = ("api_key", "api_key_env")
 # Settings that belong to one endpoint, like credentials.
-_ENDPOINT_KEYS = (*_CREDENTIAL_KEYS, "extra_body")
+_ENDPOINT_KEYS = (*_CREDENTIAL_KEYS, "extra_body", "max_tokens_field", "send_temperature")
 
 
 def _depth_exceeds(value: Any, limit: int) -> bool:
@@ -480,8 +494,9 @@ def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> 
 def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
     """Where each task's model runs, for manifests and the eval banner.
 
-    Only the host (with its port, if any), model, timeout, max_tokens and the *names* of the
-    ``extra_body`` keys: never keys, user info, paths, queries or extra_body values.
+    Only the host (with its port, if any), model, timeout, max_tokens, the request-shape
+    settings (``max_tokens_field``, ``send_temperature``) and the *names* of the ``extra_body``
+    keys: never keys, user info, paths, queries or extra_body values.
     """
     tasks: dict[str, ModelSettings] = {
         name: getattr(settings.models, name) for name in ("extraction", "gardener", "synthesis")
@@ -502,6 +517,8 @@ def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
             "model": model.model,
             "timeout_seconds": model.timeout_seconds,
             "max_tokens": model.max_tokens,
+            "max_tokens_field": model.max_tokens_field,
+            "send_temperature": model.send_temperature,
             "extra_body_keys": sorted(model.extra_body),
         }
     return result

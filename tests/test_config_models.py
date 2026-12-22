@@ -188,6 +188,8 @@ def test_model_endpoints_hold_no_secrets_or_full_urls(tmp_path):
         "model": "m",
         "timeout_seconds": 60.0,
         "max_tokens": 1024,
+        "max_tokens_field": "max_tokens",
+        "send_temperature": True,
         "extra_body_keys": ["chat_template_kwargs"],
     }
     assert endpoints["frontier"]["host"] == "api.example.com"
