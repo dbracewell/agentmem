@@ -1,9 +1,0 @@
-id: E-2
-title: Incremental ingestion
-description: >
-  Loaders for Markdown, PDF (pypdf) and code/text, heading/page/def-aware chunking, content hashing so
-  unchanged files and chunks are skipped, IngestPipeline.ingest_file/delete_file (deletion retracts
-  claims left with no live provenance), and SourceWatcher (watchdog + debounce queue + reconcile scan).
-  Progress and errors go to ingest_log and stderr. Owns ingest/ and tests/ingest/. Architecture §2, §3.
-features: [F-3]
-risk: low
