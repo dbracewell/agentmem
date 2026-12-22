@@ -173,6 +173,9 @@ def download(
         for subset in subsets
         for name in (f"Corpus/{subset}.json", f"Questions/{subset}_questions.json")
     ]
+    unpinned = [name for name in names if name not in SHA256]
+    if unpinned:
+        raise DatasetError(f"no SHA-256 pin for {', '.join(unpinned)}; refusing to download")
     for name in names:
         folder = (target / name).parent
         # A symlink below eval/data must not send anything somewhere else, so check
@@ -184,7 +187,7 @@ def download(
     client = client or httpx.Client(timeout=60)
     try:
         for name in names:
-            _fetch(client, f"{BASE_URL}/{name}", target / name, SHA256.get(name))
+            _fetch(client, f"{BASE_URL}/{name}", target / name, SHA256[name])
     finally:
         if own_client:
             client.close()

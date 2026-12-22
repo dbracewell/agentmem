@@ -8,8 +8,6 @@ import pytest
 
 from agentmem.eval.datasets import graphrag_bench, locomo, longmemeval
 
-KEEP_PINS = True  # see tests/eval/conftest.py
-
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()

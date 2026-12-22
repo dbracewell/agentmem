@@ -9,6 +9,8 @@ from agentmem.eval.datasets import _common, locomo, longmemeval
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.models import QueryType
 
+UNPINNED_DOWNLOADS = True  # mocked downloads serve synthetic bodies; see tests/eval/conftest.py
+
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "eval_memory"
 LOADERS = [longmemeval, locomo]
 

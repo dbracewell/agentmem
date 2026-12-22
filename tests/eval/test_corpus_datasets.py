@@ -10,6 +10,8 @@ from agentmem.eval.datasets import drift, graphrag_bench
 from agentmem.eval.datasets.errors import DatasetError
 from agentmem.models import QueryType
 
+UNPINNED_DOWNLOADS = True  # mocked downloads serve synthetic bodies; see tests/eval/conftest.py
+
 ROOT = Path(__file__).parents[2]
 CORPUS = ROOT / "eval" / "corpora" / "drift"
 FIXTURE = ROOT / "tests" / "fixtures" / "eval_corpus" / "graphrag_bench"

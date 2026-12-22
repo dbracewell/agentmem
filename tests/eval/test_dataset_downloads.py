@@ -12,6 +12,8 @@ from agentmem.eval.datasets import errors as dataset_errors
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as BenchError
 
+UNPINNED_DOWNLOADS = True  # mocked downloads serve synthetic bodies; see tests/eval/conftest.py
+
 BODY = b'[{"a": 1}]'
 
 
@@ -311,11 +313,7 @@ def test_drift_and_graphrag_loaders_sanitize_hostile_ids_in_dataset_errors(tmp_p
 
 
 def test_locomo_and_longmemeval_sha256_pins_and_uppercase_match(tmp_path, monkeypatch):
-    # Pins stay unset until real downloads have been verified.
-    assert locomo.SHA256 is None
-    assert longmemeval.SHA256 == {}
-    assert graphrag_bench.SHA256 == {}
-
+    # This module opts out of the real pins (conftest); each case below sets its own.
     digest = hashlib.sha256(BODY).hexdigest().upper()
 
     monkeypatch.setattr(locomo, "SHA256", "0" * 64)
