@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from agentmem.extract.context import SourceContext
 from agentmem.extract.prompts import extraction_prompt
 from agentmem.extract.schema import (
     MAX_CLAIMS_PER_CHUNK,
@@ -46,7 +47,7 @@ class ClaimExtractor:
         self._llm = llm
         self._max_retries = min(max_retries, MAX_RETRIES)
 
-    def extract(self, chunk: Chunk) -> ExtractionResult:
+    def extract(self, chunk: Chunk, context: SourceContext | None = None) -> ExtractionResult:
         """Never raises for a model failure: see ``ExtractionResult.error`` and ``rejected``."""
         result = ExtractionResult(chunk_id=chunk.chunk_id, model_id=self._llm.model_id)
         if not chunk.text.strip():
@@ -60,7 +61,7 @@ class ClaimExtractor:
             result.attempts = attempt
             try:
                 reply = self._llm.complete_json(
-                    extraction_prompt(chunk.text, problems=problems), schema
+                    extraction_prompt(chunk.text, problems=problems, context=context), schema
                 )
                 dropped = 0
                 raw = reply.get("claims")
