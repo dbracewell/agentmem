@@ -119,6 +119,31 @@ def test_a_synthesis_failure_gives_no_answer(system, llm):
     assert system.answer("Where does Alice live?") == NO_ANSWER
 
 
+def test_explain_diagnoses_the_last_answer(system, llm):
+    llm.queue(paris())
+    system.reset()
+    system.ingest(INPUTS[:1])
+    llm.queue(reply("Paris"))
+    system.answer("Where does Alice live?")
+    info = system.explain("Paris")
+    assert info["diagnosis"]["stage"] == "found"
+    assert info["source_fallback"] is False
+    assert info["best_claim_score"] is None
+    assert info["cited_paths"] == []
+
+
+def test_explain_without_diagnosis_still_reports_source_fallback(llm, router, hashing_embedder):
+    created = AgentMemSystem(Settings(eval={"diagnose": False}), hashing_embedder, router)
+    llm.queue(paris())
+    created.ingest(INPUTS[:1])
+    llm.queue(reply("Paris"))
+    created.answer("Where does Alice live?")
+    info = created.explain("Paris")
+    assert "diagnosis" not in info
+    assert info["source_fallback"] is False
+    created.close()
+
+
 def test_adapter_holds_no_prompt_of_its_own():
     from agentmem.eval.baselines import agentmem_adapter
 

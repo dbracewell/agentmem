@@ -71,6 +71,54 @@ def test_writes_results_summary_and_manifest(tmp_path):
     assert set(manifest["model_endpoints"]) == {"extraction", "gardener", "synthesis", "judge"}
 
 
+class Explaining(FakeSystem):
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def explain(self, gold_answer):
+        if self.fail:
+            raise RuntimeError("scan failed")
+        return {"diagnosis": {"stage": "found"}, "source_fallback": True}
+
+
+def read_lines(tmp_path):
+    return [
+        json.loads(line)
+        for line in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+
+
+def test_explain_keys_are_merged_and_summarized(tmp_path):
+    result = run(tmp_path, [item(1), item(2)], Explaining())
+
+    lines = read_lines(tmp_path)
+    assert all(line["diagnosis"] == {"stage": "found"} for line in lines)
+    assert result.summary["diagnosis_stages"] == {"found": 2}
+    assert result.summary["source_fallback_answers"] == 2
+
+
+def test_explain_failure_leaves_the_item_answered_with_null_diagnosis(tmp_path):
+    result = run(tmp_path, [item(1)], Explaining(fail=True))
+
+    (line,) = read_lines(tmp_path)
+    assert line["error"] is None
+    assert line["verdict"] == "correct"
+    assert line["diagnosis"] is None
+    assert result.summary["diagnosis_stages"] == {}
+    assert "source_fallback_answers" not in result.summary
+
+
+def test_a_system_without_explain_is_unchanged(tmp_path):
+    result = run(tmp_path, [item(1)])
+
+    (line,) = read_lines(tmp_path)
+    assert "diagnosis" not in line
+    assert "source_fallback" not in line
+    assert "diagnosis_stages" not in result.summary
+    assert "source_fallback_answers" not in result.summary
+
+
 def test_manifest_endpoints_contain_no_secret(tmp_path):
     settings = Settings.model_validate(
         {
