@@ -354,14 +354,17 @@ def _eval(args: argparse.Namespace) -> int:
 
 
 def _close_quietly(resource: object | None) -> None:
-    """Call ``close()`` if the object has one; a failure to close is logged, not raised."""
+    """Call ``close()`` if the object has one; a failure to close is logged, not raised.
+
+    Only the exception class is logged: HTTP client messages and tracebacks can carry secrets.
+    """
     close = getattr(resource, "close", None)
     if close is None:
         return
     try:
         close()
-    except Exception:
-        logger.exception("closing %s failed", type(resource).__name__)
+    except Exception as close_error:
+        logger.error("closing %s failed: %s", type(resource).__name__, type(close_error).__name__)
 
 
 def _garden(args: argparse.Namespace) -> int:
