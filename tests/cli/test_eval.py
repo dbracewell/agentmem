@@ -92,7 +92,7 @@ def test_endpoint_lines_go_to_stderr_before_the_run(offline, tmp_path, capsys):
     path.write_text(
         '[embedding]\nprovider = "hashing"\ndim = 64\n'
         "[models.extraction]\n"
-        'base_url = "http://localhost:9000/v1/x?key=abc"\n'
+        'base_url = "http://localhost:9000/v1/x?key=zq-secret"\n'
         'model = "m1"\ntimeout_seconds = 120\nmax_tokens = 4096\n'
         "[models.extraction.extra_body]\nthinking = false\n"
     )
@@ -114,7 +114,8 @@ def test_endpoint_lines_go_to_stderr_before_the_run(offline, tmp_path, capsys):
         "localhost:9000 model=m1 timeout=120.0s max_tokens=4096 extra_body_keys=thinking"
         in (lines[0])
     )
-    for secret in ("abc", "/v1/x"):
+    # Not hex, so that it cannot turn up by chance in the manifest's commit or config hashes.
+    for secret in ("zq-secret", "/v1/x"):
         assert secret not in captured.err
         assert secret not in (out / "manifest.json").read_text()
 
