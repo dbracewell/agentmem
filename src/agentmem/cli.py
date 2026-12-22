@@ -147,8 +147,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--held-out", action="store_true", help="allow the run to ask held-out questions"
     )
     evaluate.add_argument(
-        "--out", metavar="DIR", help=f"output directory (default: {harness.DEFAULT_OUT}/BENCH)"
+        "--out",
+        metavar="DIR",
+        help=f"output directory (default: a new {harness.DEFAULT_OUT}/BENCH-SYSTEM-TIME)",
     )
+    existing = evaluate.add_mutually_exclusive_group()
+    existing.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on with the run in --out: keep its answers, try the other questions",
+    )
+    existing.add_argument("--overwrite", action="store_true", help="replace the run in --out")
     evaluate.add_argument(
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
     )
@@ -325,13 +334,16 @@ def _eval(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 0:
         print("agentmem: error: --limit must not be negative", file=sys.stderr)
         return 2
+    if args.resume and not args.out:
+        print("agentmem: error: --resume needs --out, the run to go on with", file=sys.stderr)
+        return 2
     settings = _load(args, args.eval_config or args.config)
     if args.system:
         settings = settings.model_copy(
             update={"eval": settings.eval.model_copy(update={"system": args.system})}
         )
     data = Path(args.data) if args.data else None
-    out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    out = Path(args.out) if args.out else harness.default_out(args.benchmark, settings.eval.system)
     system: object | None = None
     judge: object | None = None
     for task, endpoint in model_endpoints(settings).items():
@@ -356,6 +368,24 @@ def _eval(args: argparse.Namespace) -> int:
             split=args.split,
             allow_held_out=args.held_out,
         )
+        selected: dict[str, object] = {
+            "groups": groups or None,
+            "sample": args.sample,
+            "seed": None if args.sample is None else seed,
+            "split": args.split,
+            "limit": args.limit,
+        }
+        harness.check_output(
+            out,
+            args.benchmark,
+            settings,
+            questions=chosen.questions,
+            limit=args.limit,
+            selection=selected,
+            resume=args.resume,
+            overwrite=args.overwrite,
+        )
+        print(f"agentmem: writing the run to {_printable(out)}", file=sys.stderr)
         system = harness.create_system(settings)
         judge = harness.create_judge(settings)
         result = harness.run_benchmark(
@@ -366,16 +396,13 @@ def _eval(args: argparse.Namespace) -> int:
             settings,
             out,
             limit=args.limit,
-            selection={
-                "groups": groups or None,
-                "sample": args.sample,
-                "seed": None if args.sample is None else seed,
-                "split": args.split,
-                "limit": args.limit,
-            },
+            selection=selected,
             held_out=chosen.held_out,
+            questions=chosen.questions,
+            resume=args.resume,
+            overwrite=args.overwrite,
         )
-    except selection.SelectionError as error:
+    except (selection.SelectionError, harness.RunRefused) as error:
         _error(str(error))
         return 2
     except (DatasetError, ErrorsDatasetError) as error:

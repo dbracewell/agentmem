@@ -100,7 +100,7 @@ def test_item_failures_are_reported_and_the_command_still_succeeds(
     assert "3 failed" in capsys.readouterr().out
 
 
-def test_the_default_output_directory_is_eval_runs_benchmark(
+def test_the_default_output_directory_is_under_eval_runs(
     offline, tmp_path, config, monkeypatch, capsys
 ):
     workdir = tmp_path / "work"
@@ -109,11 +109,11 @@ def test_the_default_output_directory_is_eval_runs_benchmark(
 
     code = main(["eval", "longmemeval", "--config", str(config), "--data", str(FIXTURE)])
     assert code == 0
-    out = workdir / "eval" / "runs" / "longmemeval"
+    (out,) = (workdir / "eval" / "runs").glob("longmemeval-vector_rag-*")
     assert [row["item_id"] for row in _rows(out)] == ["ku1", "tr1", "ms1_abs"]
     assert (out / "summary.json").is_file()
     assert (out / "manifest.json").is_file()
-    assert "eval/runs/longmemeval" in capsys.readouterr().out
+    assert f"eval/runs/{out.name}" in capsys.readouterr().out
 
 
 def _rows(out: Path) -> list[dict]:
@@ -209,7 +209,7 @@ def test_the_global_config_option_selects_the_config_too(offline, tmp_path, conf
         ["--config", str(config), "eval", "longmemeval", "--data", str(FIXTURE), "--limit", "1"]
     )
     assert code == 0
-    out = workdir / "eval" / "runs" / "longmemeval"
+    (out,) = (workdir / "eval" / "runs").glob("longmemeval-vector_rag-*")
     assert [row["item_id"] for row in _rows(out)] == ["ku1"]
 
 

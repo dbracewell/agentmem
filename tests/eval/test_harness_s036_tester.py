@@ -116,7 +116,7 @@ def test_unparseable_verdicts_stay_out_of_the_accuracy(tmp_path):
 
 def test_a_second_run_replaces_the_previous_results(tmp_path):
     run(tmp_path, [item(1), item(2), item(3)])
-    run(tmp_path, [item(4)])
+    run(tmp_path, [item(4)], overwrite=True)
 
     assert [row["item_id"] for row in lines(tmp_path)] == ["q4"]
     assert json.loads((tmp_path / "out" / "summary.json").read_text())["items"] == 1
@@ -199,6 +199,7 @@ LINE_KEYS = {
     "category",
     "usage",
     "judge_error",
+    "attempts",
 }
 
 
