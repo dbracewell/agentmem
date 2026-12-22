@@ -144,6 +144,91 @@ def test_explain_without_diagnosis_still_reports_source_fallback(llm, router, ha
     created.close()
 
 
+def test_eval_diagnose_defaults_to_true():
+    assert Settings().eval.diagnose is True
+
+
+def test_harness_with_eval_diagnose_false_omits_diagnosis_and_keeps_source_fallback(
+    tmp_path, llm, router, hashing_embedder
+):
+    settings = Settings(eval={"diagnose": False})
+    created = AgentMemSystem(settings, hashing_embedder, router)
+    try:
+        items = [
+            BenchItem(
+                item_id="i1",
+                inputs=INPUTS[:1],
+                question="Where does Alice live?",
+                gold_answer="Paris",
+                query_type=QueryType.FACTUAL,
+            )
+        ]
+        llm.queue(paris(), "A summary.", reply("Paris"))
+        harness.run_benchmark("fake", items, created, FakeJudge(), settings, tmp_path / "out")
+    finally:
+        created.close()
+
+    (line,) = [
+        json.loads(text)
+        for text in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+    assert line["error"] is None
+    assert "diagnosis" not in line
+    assert line["source_fallback"] is False
+    assert line["best_claim_score"] is None
+    assert line["cited_paths"] == []
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert "diagnosis_stages" not in summary
+    assert summary["source_fallback_answers"] == 0
+
+
+def test_explain_tracks_last_as_of_and_clears_on_reset(system, llm):
+    llm.queue(paris(), berlin())
+    system.reset()
+    system.ingest(INPUTS)
+    llm.queue(reply("Paris"))
+    system.answer("Where does Alice live?", BETWEEN)
+
+    assert system.explain("Paris")["diagnosis"]["stage"] == "found"
+    assert system.explain("Berlin")["diagnosis"]["stage"] == "contradiction"
+
+    system.reset()
+    assert system.explain("Paris")["diagnosis"]["stage"] == "not_in_source"
+
+
+def test_harness_with_agentmem_default_diagnose_writes_summary(
+    tmp_path, llm, router, hashing_embedder
+):
+    settings = Settings()
+    created = AgentMemSystem(settings, hashing_embedder, router)
+    try:
+        items = [
+            BenchItem(
+                item_id="i1",
+                inputs=INPUTS[:1],
+                question="Where does Alice live?",
+                gold_answer="Paris",
+                query_type=QueryType.FACTUAL,
+            )
+        ]
+        llm.queue(paris(), "A summary.", reply("Paris"))
+        harness.run_benchmark("fake", items, created, FakeJudge(), settings, tmp_path / "out")
+    finally:
+        created.close()
+
+    (line,) = [
+        json.loads(text)
+        for text in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+    assert line["diagnosis"]["stage"] == "found"
+    assert line["source_fallback"] is False
+    assert line["best_claim_score"] is None
+    assert line["cited_paths"] == []
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["diagnosis_stages"] == {"found": 1}
+    assert summary["source_fallback_answers"] == 0
+
+
 def test_adapter_holds_no_prompt_of_its_own():
     from agentmem.eval.baselines import agentmem_adapter
 
