@@ -35,6 +35,11 @@ model = "qwen2.5-7b-instruct"
 timeout_seconds = 60
 max_tokens = 1024
 temperature = 0.0
+# Request shape, for endpoints with other rules. A table with a different base_url does not inherit
+# the first two.
+max_tokens_field = "max_tokens"  # or "max_completion_tokens"
+send_temperature = true          # false leaves `temperature` out of the request
+rate_limit_retries = 5           # retries after HTTP 429 (at most 60 s apart); 0 turns them off
 # api_key_env = "MY_MODEL_API_KEY"   # environment variable holding the key, if one is needed
 #
 # Reasoning model on a single local server: this one table is enough. gardener, synthesis and judge
@@ -110,6 +115,12 @@ source_fallback = "auto" # auto | always | off; command line: --source-fallback
 [query]
 fallback_min_claim_score = 0.6 # auto: add source passages below this best claim score (0..1)
 fallback_max_passages = 5 # at most this many source passages (1..20)
+passage_max_chars = 800 # each source passage shown to the answer model is cut to this length
+# context_max_chars = 12000 # cap on the evidence text of one answer call: claims first, then
+#                            passages in rank order while they fit; unset = no cap
 
 [eval]
 system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks
+# judge_token_limit = 200000 # required for a judge on another machine: the total tokens it may
+#                            use over all runs, counted in eval/runs/judge-ledger.jsonl
+# top_k = 10 # retrieval depth of both systems (1..100); unset = 8 (vector_rag), 10 (agentmem)

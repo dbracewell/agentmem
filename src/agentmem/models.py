@@ -408,6 +408,9 @@ class SearchResult(Model):
     best_claim_score: float | None = None
     """Max cosine of the query with the retrieved claim statements; ``None`` without claims."""
     cited_passages: list[SourcePassage] = Field(default_factory=list)
+    synthesis_failed: bool = False
+    """True when an answer call failed or its reply was unusable, not when there was no evidence.
+    ``answer`` may still hold the claims-only answer of an earlier call."""
 
 
 class Timeline(Model):

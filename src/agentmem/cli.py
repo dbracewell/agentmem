@@ -26,9 +26,11 @@ from agentmem.config import (
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
-from agentmem.eval import harness
+from agentmem.eval import commands as eval_commands
+from agentmem.eval import harness, selection
 from agentmem.eval.datasets._common import DatasetError
 from agentmem.eval.datasets.errors import DatasetError as ErrorsDatasetError
+from agentmem.eval.judging import JudgingError, judge_budget
 from agentmem.gardener.dedup import MergeError
 from agentmem.gardener.jobs import job_names, unknown_jobs
 from agentmem.ingest.watcher import SourceWatcher
@@ -126,7 +128,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument("--limit", type=int, metavar="N", help="process at most N items")
     evaluate.add_argument(
-        "--out", metavar="DIR", help=f"output directory (default: {harness.DEFAULT_OUT}/BENCH)"
+        "--group",
+        action="append",
+        metavar="ID",
+        help="only the questions of this group, such as a LoCoMo conversation (repeatable)",
+    )
+    evaluate.add_argument(
+        "--sample", type=int, metavar="N", help="N questions chosen by a seeded hash of their ids"
+    )
+    evaluate.add_argument(
+        "--seed", type=int, metavar="S", help="seed for --sample (default: seed in the config)"
+    )
+    evaluate.add_argument(
+        "--split",
+        choices=selection.SPLITS,
+        help=f"only one side of {selection.SPLITS_PATH} (locomo, longmemeval)",
+    )
+    evaluate.add_argument(
+        "--held-out", action="store_true", help="allow the run to ask held-out questions"
+    )
+    evaluate.add_argument(
+        "--out",
+        metavar="DIR",
+        help=f"output directory (default: a new {harness.DEFAULT_OUT}/BENCH-SYSTEM-TIME)",
+    )
+    existing = evaluate.add_mutually_exclusive_group()
+    existing.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on with the run in --out: keep its answers, try the other questions",
+    )
+    existing.add_argument("--overwrite", action="store_true", help="replace the run in --out")
+    evaluate.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="only answer; grade the saved answers later with eval-judge",
     )
     evaluate.add_argument(
         "--data", metavar="PATH", help="dataset file or directory (default: eval/data)"
@@ -137,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="memory system to benchmark (default: eval.system in the config)",
     )
     evaluate.set_defaults(run=_eval)
+    eval_commands.add_commands(commands)
     garden = commands.add_parser("garden", help="run the Gardener jobs")
     garden.add_argument(
         "--job", action="append", metavar="NAME", help=f"job to run (repeatable): {_job_help()}"
@@ -303,16 +340,21 @@ def _eval(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit < 0:
         print("agentmem: error: --limit must not be negative", file=sys.stderr)
         return 2
+    if args.resume and not args.out:
+        print("agentmem: error: --resume needs --out, the run to go on with", file=sys.stderr)
+        return 2
     settings = _load(args, args.eval_config or args.config)
     if args.system:
         settings = settings.model_copy(
             update={"eval": settings.eval.model_copy(update={"system": args.system})}
         )
     data = Path(args.data) if args.data else None
-    out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    out = Path(args.out) if args.out else harness.default_out(args.benchmark, settings.eval.system)
     system: object | None = None
     judge: object | None = None
     for task, endpoint in model_endpoints(settings).items():
+        if args.no_judge and task == "judge":
+            continue
         keys = ",".join(endpoint["extra_body_keys"]) or "-"
         print(
             f"agentmem: model {task}: {_printable(endpoint['host'])} "
@@ -321,18 +363,75 @@ def _eval(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     try:
-        items = harness.load_items(args.benchmark, data, args.limit)
-        system = harness.create_system(settings)
-        judge = harness.create_judge(settings)
-        result = harness.run_benchmark(
-            args.benchmark, items, system, judge, settings, out, limit=args.limit
+        seed = settings.seed if args.seed is None else args.seed
+        groups = sorted(set(args.group or ()))
+        # Everything that can be refused is refused here, before any model is set up.
+        chosen = selection.prepare(
+            lambda limit: harness.load_items(args.benchmark, data, limit),
+            args.benchmark,
+            groups=groups,
+            sample=args.sample,
+            seed=seed,
+            limit=args.limit,
+            split=args.split,
+            allow_held_out=args.held_out,
         )
+        selected: dict[str, object] = {
+            "groups": groups or None,
+            "sample": args.sample,
+            "seed": None if args.sample is None else seed,
+            "split": args.split,
+            "limit": args.limit,
+        }
+        earlier = harness.check_output(
+            out,
+            args.benchmark,
+            settings,
+            questions=chosen.questions,
+            limit=args.limit,
+            selection=selected,
+            resume=args.resume,
+            overwrite=args.overwrite,
+        )
+        judging = not args.no_judge
+        if judging and earlier is not None and earlier.judged_by_another(settings):
+            judging = False
+            print(
+                "agentmem: warning: the run has verdicts from another judge, so new answers are "
+                "not judged; run agentmem eval-judge --rejudge to grade all with this one",
+                file=sys.stderr,
+            )
+        if judging:
+            judge_budget(settings)  # a remote judge that may not start stops the command here
+        print(f"agentmem: writing the run to {_printable(out)}", file=sys.stderr)
+        system = harness.create_system(settings)
+        judge = harness.create_judge(settings) if judging else None
+        result = harness.run_benchmark(
+            args.benchmark,
+            chosen.items,
+            system,
+            judge,
+            settings,
+            out,
+            limit=args.limit,
+            selection=selected,
+            held_out=chosen.held_out,
+            questions=chosen.questions,
+            resume=args.resume,
+            overwrite=args.overwrite,
+        )
+    except (selection.SelectionError, harness.RunRefused) as error:
+        _error(str(error))
+        return 2
     except (DatasetError, ErrorsDatasetError) as error:
         hint = harness.DOWNLOAD_HINTS.get(args.benchmark)
         _error(f"{error}. {hint}" if hint else str(error))
         return 1
     except (harness.EvalError, LLMError) as error:
         _error(str(error))
+        return 1
+    except JudgingError as error:
+        _error(f"{error}; or pass --no-judge to only answer")
         return 1
     finally:
         _close_quietly(system)
@@ -346,10 +445,21 @@ def _eval(args: argparse.Namespace) -> int:
         and extraction_failed > 0
         else ""
     )
+    if summary["judge_errors"]:
+        failed_note += f", judge_errors {summary['judge_errors']}"
+    judged = (
+        f"judge accuracy {summary['judge_accuracy']}" if judging else "not judged (see eval-judge)"
+    )
     print(
         f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed{failed_note}; "
-        f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
+        f"{judged}; results in {_printable(out)}"
     )
+    if result.judging_stopped is not None:
+        _error(
+            f"{result.judging_stopped}. The run is incomplete; its answers are saved. Then run "
+            f"agentmem eval-judge {out} with the same config"
+        )
+        return 1
     return 0
 
 

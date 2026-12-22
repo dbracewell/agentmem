@@ -170,6 +170,32 @@ def test_graphrag_bench_fixture_loads():
     assert not any(item.tests_update or item.as_of for item in items)
 
 
+def test_graphrag_bench_groups_by_subset_and_corpus_and_keeps_the_question_type():
+    items = list(graphrag_bench.load(FIXTURE))
+
+    assert [item.group for item in items] == [
+        "medical/Medical",
+        "medical/Medical",
+        "novel/Novel-2",
+        "novel/Novel-1",
+    ]
+    assert [item.category for item in items] == [
+        "Fact Retrieval",
+        "Contextual Summarize",
+        "Complex Reasoning",
+        "Creative Generation",
+    ]
+    for item in items:
+        assert all(other.inputs == item.inputs for other in items if other.group == item.group)
+
+
+def test_drift_items_have_no_group_or_category():
+    items = list(drift.load(CORPUS))
+
+    assert items
+    assert all(item.group is None and item.category is None for item in items)
+
+
 def test_graphrag_bench_limit():
     assert len(list(graphrag_bench.load(FIXTURE, 2))) == 2
     assert list(graphrag_bench.load(FIXTURE, 0)) == []

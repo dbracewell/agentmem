@@ -166,6 +166,12 @@ class ModelSettings(Section):
     timeout_seconds: PositiveFloat = 60.0
     max_tokens: PositiveInt = 1024
     temperature: NonNegativeFloat = 0.0
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    """The request field that carries ``max_tokens`` (some endpoints want the newer name)."""
+    send_temperature: bool = True
+    """``False`` leaves ``temperature`` out of the request."""
+    rate_limit_retries: NonNegativeInt = 5
+    """Retries after HTTP 429; ``0`` turns them off."""
     extra_body: dict[str, Any] = Field(default_factory=dict)
     """Extra JSON fields sent with every request (for example to turn thinking off)."""
 
@@ -191,7 +197,15 @@ class ModelSettings(Section):
 
 
 RESERVED_BODY_KEYS = frozenset(
-    {"model", "messages", "max_tokens", "temperature", "response_format", "stream"}
+    {
+        "model",
+        "messages",
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "response_format",
+        "stream",
+    }
 )
 _MAX_EXTRA_BODY_BYTES = 8 * 1024
 _MAX_EXTRA_BODY_DEPTH = 32
@@ -199,7 +213,7 @@ _MAX_MERGE_DEPTH = 64
 _INHERITING_TABLES = ("gardener", "synthesis", "judge", "frontier")
 _CREDENTIAL_KEYS = ("api_key", "api_key_env")
 # Settings that belong to one endpoint, like credentials.
-_ENDPOINT_KEYS = (*_CREDENTIAL_KEYS, "extra_body")
+_ENDPOINT_KEYS = (*_CREDENTIAL_KEYS, "extra_body", "max_tokens_field", "send_temperature")
 
 
 def _depth_exceeds(value: Any, limit: int) -> bool:
@@ -320,6 +334,10 @@ class EvalSettings(Section):
     system: Literal["vector_rag", "agentmem"] = "vector_rag"
     diagnose: bool = True
     """Report why each item was missed (ADR-0014); a store scan per item, no model call."""
+    top_k: Annotated[int, Field(ge=1, le=100)] | None = None
+    """Retrieval depth of every system (ADR-0019); unset keeps each system's own default."""
+    judge_token_limit: PositiveInt | None = None
+    """Total tokens a judge on another machine may use, over all runs (ADR-0017 §4)."""
 
 
 class TieringMode(StrEnum):
@@ -340,6 +358,10 @@ class QuerySettings(Section):
     fallback_min_claim_score: Fraction = 0.6
     """In ``auto`` mode, passages are added when no claim scores at least this."""
     fallback_max_passages: Annotated[int, Field(ge=1, le=20)] = 5
+    passage_max_chars: PositiveInt = 800
+    """Each source passage shown to the answer model is cut to this length."""
+    context_max_chars: PositiveInt | None = None
+    """Cap on the evidence text of one answer call (ADR-0019); unset means no cap."""
 
 
 class Settings(Section):
@@ -392,7 +414,25 @@ class Settings(Section):
         models = {name: keys for name in ModelsSettings.model_fields}
         # cache_dir is machine-specific and does not change results.
         data = self.model_dump(mode="json", exclude={"models": models, "embedding": {"cache_dir"}})
-        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        return _hash_settings(data)
+
+    def answer_config_hash(self) -> str:
+        """``config_hash`` without what only concerns the judge (ADR-0016 §4).
+
+        Two runs with one value answer questions in the same way, so one can resume the other.
+        """
+        models: dict[str, Any] = {name: {"api_key"} for name in ModelsSettings.model_fields}
+        models["judge"] = True
+        exclude: dict[str, Any] = {
+            "models": models,
+            "embedding": {"cache_dir"},
+            "eval": {"judge_token_limit"},
+        }
+        return _hash_settings(self.model_dump(mode="json", exclude=exclude))
+
+
+def _hash_settings(data: Mapping[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 class RunManifest(Section):
@@ -435,6 +475,24 @@ def git_sha() -> str:
     return _git_sha_in(cwd)
 
 
+def git_dirty() -> bool | None:
+    """Whether the working directory's repository has uncommitted changes; ``None`` if unknown.
+
+    Ignored files do not count. Read on every call.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            # No fsmonitor hook from the repository's own config, and no index refresh.
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"],  # noqa: S607 - git is looked up on PATH
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(done.stdout.strip()) if done.returncode == 0 else None
+
+
 def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> dict[str, str]:
     """Model ids and base URL hosts (never keys) for a manifest.
 
@@ -458,8 +516,9 @@ def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> 
 def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
     """Where each task's model runs, for manifests and the eval banner.
 
-    Only the host (with its port, if any), model, timeout, max_tokens and the *names* of the
-    ``extra_body`` keys: never keys, user info, paths, queries or extra_body values.
+    Only the host (with its port, if any), model, timeout, max_tokens, the request-shape
+    settings (``max_tokens_field``, ``send_temperature``) and the *names* of the ``extra_body``
+    keys: never keys, user info, paths, queries or extra_body values.
     """
     tasks: dict[str, ModelSettings] = {
         name: getattr(settings.models, name) for name in ("extraction", "gardener", "synthesis")
@@ -480,6 +539,8 @@ def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
             "model": model.model,
             "timeout_seconds": model.timeout_seconds,
             "max_tokens": model.max_tokens,
+            "max_tokens_field": model.max_tokens_field,
+            "send_temperature": model.send_temperature,
             "extra_body_keys": sorted(model.extra_body),
         }
     return result

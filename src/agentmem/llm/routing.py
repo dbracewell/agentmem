@@ -21,6 +21,7 @@ import httpx
 from agentmem.config import ConfigError, ModelSettings, Settings, TieringMode
 from agentmem.llm.base import LLMClient, LLMError
 from agentmem.llm.openai_compat import OpenAICompatibleClient
+from agentmem.llm.usage import Usage
 from agentmem.netutil import is_loopback_host
 
 
@@ -115,6 +116,18 @@ class ModelRouter:
     def model_ids(self) -> dict[str, str]:
         """The model each task class uses, for ``RunManifest.model_ids``."""
         return {task.value: client.model_id for task, client in self._clients.items()}
+
+    def usage(self) -> dict[str, Usage]:
+        """What the client of each task class has used (zero for a client that does not count).
+
+        Tasks that share a client (``frontier-only``) each report that client's totals, so sum
+        over distinct clients, not over tasks.
+        """
+        result: dict[str, Usage] = {}
+        for task, client in self._clients.items():
+            usage = getattr(client, "usage", None)
+            result[task.value] = Usage() if usage is None else usage()
+        return result
 
     def close(self) -> None:
         """Close the clients in use that can be closed; a shared client is closed once."""

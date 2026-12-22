@@ -473,7 +473,9 @@ class MemoryEngine:
         there are no claims, the best claim score is below ``query.fallback_min_claim_score``
         (then the first call is skipped) or the model says it cannot answer. Snippets are never
         shown: passages replace them. ``synthesizer`` defaults to the engine's own; without any,
-        the result has no answer. Raise ``ValueError`` as ``search`` does.
+        the result has no answer. The evidence is limited by ``query.passage_max_chars`` and
+        ``query.context_max_chars``; ``synthesis_failed`` is set when a model call failed or its
+        reply was unusable. Raise ``ValueError`` as ``search`` does.
         """
         return self._answer(query, k, as_of, known_at, None, synthesizer or self._synthesizer)
 
@@ -507,8 +509,28 @@ class MemoryEngine:
         base = result.model_copy(
             update={"snippets": [], **({"communities": []} if as_of is not None else {})}
         )
+        passage_chars = self.settings.query.passage_max_chars
+        context_chars = self.settings.query.context_max_chars
+
+        def ask(passages: Sequence[SourcePassage] = ()) -> Synthesis | None:
+            synthesis = synthesizer.synthesize(
+                query,
+                base,
+                passages,
+                passage_max_chars=passage_chars,
+                context_max_chars=context_chars,
+            )
+            if synthesis is None and synthesizer.has_evidence(
+                base,
+                passages,
+                passage_max_chars=passage_chars,
+                context_max_chars=context_chars,
+            ):
+                result.synthesis_failed = True
+            return synthesis
+
         if mode == "off":
-            self._apply(result, synthesizer.synthesize(query, base), [], False)
+            self._apply(result, ask(), [], False)
             return
         vector = [float(x) for x in self._embedder.embed([query])[0]]
         result.best_claim_score = self._fallback.best_claim_score(vector, result.claims)
@@ -516,17 +538,20 @@ class MemoryEngine:
         weak = score is None or score < self.settings.query.fallback_min_claim_score
         first = None
         if mode == "auto" and not weak:
-            first = synthesizer.synthesize(query, base)
+            first = ask()
             if first is None or first.answerable:
                 self._apply(result, first, [], False)
                 return
         passages = self._fallback.passages(
             query, vector, result.claims, as_of=as_of, known_at=known_at
         )
+        passages = synthesizer.fitting_passages(
+            base, passages, passage_max_chars=passage_chars, context_max_chars=context_chars
+        )
         if not passages and first is not None:
             self._apply(result, first, [], False)  # nothing to add: keep the first answer
             return
-        second = synthesizer.synthesize(query, base, passages)
+        second = ask(passages)
         if second is None and first is not None:
             self._apply(result, first, [], False)
             return

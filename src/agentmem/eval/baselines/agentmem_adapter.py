@@ -1,8 +1,9 @@
 """AgentMem as a benchmarked ``MemorySystem`` (architecture §2 Eval, §4.4).
 
 Each ``reset`` opens a fresh in-memory ``MemoryEngine``, so runs cannot leak into each other.
-Inputs are added as observations dated at their own time; the Gardener runs once after each
-``ingest`` (nothing runs under the ``disable_gardener`` ablation). A question is answered from
+Inputs are split with the shared chunker (``_chunks``) and added as one observation per chunk,
+dated at their own time and sharing a ``version``; the Gardener runs once after each ``ingest``
+(nothing runs under the ``disable_gardener`` ablation). A question is answered from
 ``engine.answer`` by the synthesis model: claims first, source passages when needed (ADR-0012).
 """
 
@@ -15,12 +16,16 @@ from typing import Any
 from agentmem.config import Settings
 from agentmem.embed.base import Embedder
 from agentmem.engine import MemoryEngine
+from agentmem.eval.baselines._chunks import chunk_input
 from agentmem.eval.diagnosis import diagnose
 from agentmem.eval.types import BenchInput
 from agentmem.ingest.loaders import detect_kind
 from agentmem.ingest.pipeline import ExtractionFailed
 from agentmem.ingest.project import project_name
+from agentmem.llm.base import LLMError
 from agentmem.llm.routing import ModelRouter, TaskClass
+from agentmem.llm.usage import Usage
+from agentmem.models import GraphStats
 from agentmem.query.synthesis import AnswerSynthesizer, Synthesis
 
 logger = logging.getLogger(__name__)
@@ -33,12 +38,28 @@ class AgentMemSystem:
     """A ``MemorySystem`` backed by a ``MemoryEngine`` on an in-memory store."""
 
     def __init__(
-        self, settings: Settings, embedder: Embedder, router: ModelRouter, *, top_k: int = 10
+        self,
+        settings: Settings,
+        embedder: Embedder,
+        router: ModelRouter,
+        *,
+        top_k: int | None = None,
     ) -> None:
+        """``top_k`` defaults to ``settings.eval.top_k``, and to 10 when that is unset."""
+        if top_k is None:
+            top_k = 10 if settings.eval.top_k is None else settings.eval.top_k
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
-        # Only the store location changes; the ablation flags and limits stay as configured.
-        self._settings = settings.model_copy(update={"db_path": ":memory:"})
+        # The store is in memory, and every chunk must fit in one observation, so that the
+        # chunks are the same as other systems get. The rest stays as configured.
+        self._settings = settings.model_copy(
+            update={
+                "db_path": ":memory:",
+                "max_observation_chars": max(
+                    settings.max_observation_chars, settings.ingest.chunk_max_chars
+                ),
+            }
+        )
         self._embedder = embedder
         self._router = router
         self._top_k = top_k
@@ -77,13 +98,12 @@ class AgentMemSystem:
 
     def ingest(self, items: Sequence[BenchInput]) -> None:
         engine = self._open()
-        limit = self._settings.max_observation_chars
         attempted = 0
         failures: list[ExtractionFailed] = []
         projects = _projects(items)
         for item in items:
-            metadata = _metadata(item.source, projects)
-            for piece in _pieces(item.text, limit):
+            metadata = _metadata(item, projects)
+            for piece in chunk_input(item, self._settings.ingest):
                 attempted += 1
                 self._chunks += 1
                 try:
@@ -102,6 +122,14 @@ class AgentMemSystem:
         """Pieces handed to extraction and pieces whose extraction failed, over all ingests."""
         return {"extraction_chunks": self._chunks, "extraction_failed": self._failed}
 
+    def graph_stats(self) -> GraphStats:
+        """The size of the graph built since the last ``reset``."""
+        return self._open().stats()
+
+    def usage(self) -> dict[str, Usage]:
+        """What each task's model has used, over the whole life of the system."""
+        return self._router.usage()
+
     def answer(self, question: str, as_of: datetime | None = None) -> str:
         synthesis = self.answer_with_citations(question, as_of)
         return synthesis.answer if synthesis is not None else NO_ANSWER
@@ -111,11 +139,15 @@ class AgentMemSystem:
     ) -> Synthesis | None:
         """The engine's answer (claims, then source passages if needed) and its citations.
 
-        The two-pass flow and the ``as_of`` rule for passages live in ``MemoryEngine.answer``.
+        ``None`` when there is no evidence to show; a failed or unusable model call raises
+        ``LLMError``. The two-pass flow and the ``as_of`` rule for passages live in
+        ``MemoryEngine.answer``.
         """
         engine = self._open()
         synthesizer = AnswerSynthesizer(self._router.client(TaskClass.SYNTHESIS))
         result = engine.answer(question, k=self._top_k, as_of=as_of, synthesizer=synthesizer)
+        if result.synthesis_failed:
+            raise LLMError("answer synthesis failed")
         self._retrieved = {c.claim_id for c in result.claims} | {
             c.version_id for c in result.claims
         }
@@ -189,29 +221,14 @@ def _projects(items: Sequence[BenchInput]) -> dict[str, str | None]:
     }
 
 
-def _metadata(source: str | None, projects: dict[str, str | None]) -> dict[str, Any] | None:
-    path = _path_like(source)
+def _metadata(item: BenchInput, projects: dict[str, str | None]) -> dict[str, Any]:
+    """The metadata of every chunk of ``item``; ``version`` keeps them one source version."""
+    metadata: dict[str, Any] = {"version": f"{_source(item.source)}@{item.at.isoformat()}"}
+    path = _path_like(item.source)
     if path is None:
-        return None
-    metadata: dict[str, Any] = {"path": path}
+        return metadata
+    metadata["path"] = path
     name = projects.get(_group(path)[0])
     if name:
         metadata["project"] = name
     return metadata
-
-
-def _pieces(text: str, limit: int) -> list[str]:
-    """``text`` in pieces of at most ``limit`` characters, cut at whitespace where possible."""
-    text = text.strip()
-    pieces: list[str] = []
-    while len(text) > limit:
-        cut = text.rfind("\n", 0, limit + 1)
-        if cut < limit // 2:
-            cut = text.rfind(" ", 0, limit + 1)
-        if cut < limit // 2:
-            cut = limit
-        pieces.append(text[:cut].strip())
-        text = text[cut:].strip()
-    if text:
-        pieces.append(text)
-    return [piece for piece in pieces if piece]

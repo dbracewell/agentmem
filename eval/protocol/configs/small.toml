@@ -1,0 +1,49 @@
+# Run config of the research comparison: the small local model (see ../PROTOCOL.md).
+# A DRAFT for the human to edit and approve. Values marked PROPOSAL are not decided yet.
+# Pass it with --config. AGENTMEM_* environment variables override it, so unset them first.
+# Both configs share every setting except the local model, its address and its timeout.
+
+seed = 42 # PROPOSAL
+
+[embedding]
+provider = "fastembed" # install with: uv sync --extra dev --extra embed
+model = "BAAI/bge-small-en-v1.5"
+dim = 384
+
+# The small model does all local work: gardener and synthesis inherit this table.
+[models.extraction]
+base_url = "http://localhost:8080/v1"
+model = "gemma-4-E2B-it" # PROPOSAL: the first candidate of the small-model check
+temperature = 0.0
+max_tokens = 4096 # PROPOSAL
+timeout_seconds = 180 # PROPOSAL: must cover max_tokens at the server's speed
+# PROPOSAL: thinking off, and the seed sent to the model server.
+extra_body = { seed = 42, chat_template_kwargs = { enable_thinking = false } }
+
+# The judge only grades. It must be the same table in both configs.
+# UNVERIFIED: check OpenAI's current request rules before the judge trial (see PROTOCOL.md).
+[models.judge]
+base_url = "https://api.openai.com/v1"
+model = "REPLACE-with-a-pinned-OpenAI-model-snapshot" # PROPOSAL: the human names it
+api_key_env = "OPENAI_API_KEY" # the name of the variable that holds the key, never the key
+max_tokens = 1024 # PROPOSAL
+temperature = 0.0
+max_tokens_field = "max_completion_tokens" # UNVERIFIED
+send_temperature = false # UNVERIFIED: false leaves temperature out of the judge's requests
+timeout_seconds = 60
+extra_body = {}
+
+[query]
+context_max_chars = 12000
+passage_max_chars = 1500
+fallback_max_passages = 10
+
+[eval]
+top_k = 10
+# The judge refuses to start until this is set. The human sets it: first the trial cap, then,
+# after the trial, the spending limit. It counts all tokens in eval/runs/judge-ledger.jsonl.
+# judge_token_limit = 100000 # PROPOSAL for the trial cap
+
+[ablation]
+source_fallback = "auto"
+tiering_mode = "all-small"

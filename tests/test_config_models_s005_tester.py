@@ -4,7 +4,15 @@ import pytest
 
 from agentmem.config import ModelSettings, Settings, model_endpoints
 
-EXPECTED_FIELDS = {"host", "model", "timeout_seconds", "max_tokens", "extra_body_keys"}
+EXPECTED_FIELDS = {
+    "host",
+    "model",
+    "timeout_seconds",
+    "max_tokens",
+    "max_tokens_field",
+    "send_temperature",
+    "extra_body_keys",
+}
 
 
 @pytest.mark.parametrize(
@@ -48,6 +56,8 @@ def test_model_endpoints_strips_userinfo_even_if_validation_bypassed() -> None:
         timeout_seconds=30.0,
         max_tokens=2048,
         temperature=0.0,
+        max_tokens_field="max_completion_tokens",
+        send_temperature=False,
         extra_body={"zeta": "V1", "alpha": {"nested": "V2"}},
     )
     settings = Settings()
@@ -58,6 +68,8 @@ def test_model_endpoints_strips_userinfo_even_if_validation_bypassed() -> None:
         "model": "m",
         "timeout_seconds": 30.0,
         "max_tokens": 2048,
+        "max_tokens_field": "max_completion_tokens",
+        "send_temperature": False,
         "extra_body_keys": ["alpha", "zeta"],
     }
     dumped = json.dumps(entry)

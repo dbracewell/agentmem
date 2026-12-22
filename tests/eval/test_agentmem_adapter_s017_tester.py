@@ -84,7 +84,8 @@ def test_longmemeval_and_locomo_prompts_are_unchanged(router, llm, hashing_embed
 
 
 def test_split_drift_file_keeps_context_on_every_piece(router, llm, hashing_embedder):
-    system = AgentMemSystem(Settings(max_observation_chars=30), hashing_embedder, router)
+    settings = Settings(ingest={"chunk_max_chars": 30, "chunk_overlap_chars": 0})
+    system = AgentMemSystem(settings, hashing_embedder, router)
     try:
         code = "FIRST_PORT = 8710\nSECOND_PORT = 9200\n"
         llm.queue(EMPTY, EMPTY, EMPTY)
