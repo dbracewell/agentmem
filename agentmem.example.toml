@@ -121,3 +121,4 @@ passage_max_chars = 800 # each source passage shown to the answer model is cut t
 
 [eval]
 system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks
+# top_k = 10 # retrieval depth of both systems (1..100); unset = 8 (vector_rag), 10 (agentmem)

@@ -154,7 +154,8 @@ def test_agentmem_ingest_stats_accumulate_across_resets_and_partial_failure_keep
     router = ModelRouter(
         small={task: (synth_llm if task is TaskClass.SYNTHESIS else llm) for task in TaskClass}
     )
-    system = AgentMemSystem(Settings(max_observation_chars=30), hashing_embedder, router)
+    settings = Settings(ingest={"chunk_max_chars": 30, "chunk_overlap_chars": 0})
+    system = AgentMemSystem(settings, hashing_embedder, router)
     try:
         llm.queue(LLMError("model down"), _berlin(), "A summary.", "A summary.", "A summary.")
         system.ingest([BenchInput(text="Alice lives in Paris.\nAlice lives in Berlin.", at=OLD)])

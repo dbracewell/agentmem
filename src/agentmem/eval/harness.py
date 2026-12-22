@@ -95,6 +95,8 @@ def create_system(settings: Settings) -> MemorySystem:
             create_embedder(settings),
             OpenAICompatibleClient(settings.models.synthesis),
             ingest_settings=settings.ingest,
+            top_k=settings.eval.top_k,
+            context_max_chars=settings.query.context_max_chars,
         )
     if settings.eval.system == "agentmem":
         return AgentMemSystem(
