@@ -139,10 +139,8 @@ def build_router(settings: Settings) -> ModelRouter | None:
     Raises ``ConfigError`` when the configured models cannot be used.
     """
     models = settings.models
-    configured = (
-        "extraction" in models.model_fields_set
-        or (models.frontier is not None and bool(_LARGE_TASKS[settings.ablation.tiering_mode]))
-        or settings.ablation.tiering_mode is not TieringMode.ALL_SMALL
+    configured = "extraction" in models.model_fields_set or bool(
+        _LARGE_TASKS[settings.ablation.tiering_mode]
     )
     if not configured:
         return None
