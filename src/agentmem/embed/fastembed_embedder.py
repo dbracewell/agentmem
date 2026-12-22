@@ -22,7 +22,8 @@ def _private_directory(directory: Path) -> Path:
         if os.name == "posix":
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                if os.fstat(fd).st_uid != os.getuid():
+                # New files belong to the effective user, which may differ from the real one.
+                if os.fstat(fd).st_uid != os.geteuid():
                     raise OSError(f"{directory} is owned by another user")
                 os.fchmod(fd, 0o700)
             finally:
@@ -53,10 +54,22 @@ class FastEmbedEmbedder:
         self._dim = int(dims[model.lower()])
         self._model_id = model
         if cache_dir is None:
-            cache_dir = Path.home() / ".cache" / "agentmem"
+            try:
+                cache_dir = Path.home() / ".cache" / "agentmem"
+            except RuntimeError as error:
+                raise EmbedderError(
+                    f"cannot find the home directory for the embedding cache: {error}; "
+                    "set [embedding] cache_dir"
+                ) from error
         if not str(cache_dir).strip():
             raise EmbedderError("the embedding cache directory must not be empty")
-        directory = _private_directory(Path(cache_dir).expanduser())
+        try:
+            expanded = Path(cache_dir).expanduser()
+        except RuntimeError as error:
+            raise EmbedderError(
+                f"cannot expand the embedding cache directory {cache_dir}: {error}"
+            ) from error
+        directory = _private_directory(expanded)
         kwargs: dict[str, object] = {"cache_dir": str(directory)}
         offline = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
         if offline:
