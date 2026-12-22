@@ -7,7 +7,15 @@ import pytest
 from agentmem.config import Settings
 from agentmem.embed.hashing import HashingEmbedder
 from agentmem.llm.fake import ScriptedLLM
-from agentmem.models import Chunk, ClaimStatus, ClaimView, Document, SearchResult, SourcePassage
+from agentmem.models import (
+    Chunk,
+    ClaimStatus,
+    ClaimView,
+    CommunitySummary,
+    Document,
+    SearchResult,
+    SourcePassage,
+)
 from agentmem.query.fallback import SourceFallback
 from agentmem.query.synthesis import AnswerSynthesizer
 from agentmem.store.duckdb_store import DuckDBStore
@@ -152,3 +160,38 @@ def test_a_limit_nothing_fits_in_means_no_evidence_and_no_call():
 def test_the_limits_must_be_positive(key):
     with pytest.raises(ValueError):
         Settings.model_validate({"query": {key: 0}})
+
+
+def test_query_settings_defaults():
+    query = Settings().query
+    assert query.passage_max_chars == 800
+    assert query.context_max_chars is None
+
+
+def test_context_limit_counts_summaries_before_passages():
+    result = SearchResult(
+        claims=[claim(1)],
+        communities=[CommunitySummary(community_id="m1", summary="summary text", score=0.9)],
+    )
+    passages = [passage(1, "a" * 40), passage(2, "b" * 40)]
+    llm = ScriptedLLM({"answer": "x", "claim_ids": ["c1"], "passage_ids": ["k1", "k2"]})
+    AnswerSynthesizer(llm).synthesize("q", result, passages)
+    prompt = llm.prompts[0]
+    claim_line = next(line for line in prompt.splitlines() if line.startswith('["c1"'))
+    summary_line = '"summary text"'
+    passage_lines = [line for line in prompt.splitlines() if line.startswith('["k')]
+    assert summary_line in prompt
+    assert len(passage_lines) == 2
+
+    limit = len("\n".join([claim_line, summary_line, passage_lines[0]]))
+    llm = ScriptedLLM({"answer": "x", "claim_ids": ["c1"], "passage_ids": ["k1", "k2"]})
+    out = AnswerSynthesizer(llm).synthesize("q", result, passages, context_max_chars=limit)
+    assert out is not None and out.cited_chunk_ids == ["k1"]
+    assert claim_line in llm.prompts[0] and summary_line in llm.prompts[0]
+    assert passage_lines[0] in llm.prompts[0] and passage_lines[1] not in llm.prompts[0]
+
+    llm = ScriptedLLM({"answer": "x", "claim_ids": ["c1"], "passage_ids": ["k1", "k2"]})
+    out = AnswerSynthesizer(llm).synthesize("q", result, passages, context_max_chars=limit - 1)
+    assert out is not None and out.cited_chunk_ids == []
+    assert claim_line in llm.prompts[0] and summary_line in llm.prompts[0]
+    assert "Source passages" not in llm.prompts[0]
