@@ -175,7 +175,7 @@ class ModelSettings(Section):
     def _check_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
         reserved = sorted(str(k) for k in value if str(k).strip().lower() in RESERVED_BODY_KEYS)
         if reserved:
-            raise ValueError(f"must not set the reserved keys: {', '.join(reserved)}")
+            raise ValueError(f"must not set the reserved keys: {', '.join(map(repr, reserved))}")
         if _depth_exceeds(value, _MAX_EXTRA_BODY_DEPTH):
             raise ValueError(f"must be nested at most {_MAX_EXTRA_BODY_DEPTH} levels deep")
         try:
@@ -220,7 +220,14 @@ def _inherit(base: Mapping[str, Any], own: Mapping[str, Any]) -> dict[str, Any]:
     """``own`` over ``base``; endpoint-specific keys are not sent to a different ``base_url``."""
     if "base_url" in own and own["base_url"] != base.get("base_url"):
         base = {k: v for k, v in base.items() if k not in _ENDPOINT_KEYS}
+    _check_inherited_depth(base)
     return _merge(copy.deepcopy(dict(base)), own)
+
+
+def _check_inherited_depth(table: Mapping[str, Any]) -> None:
+    """Refuse a table too deep to copy safely (before ``extra_body`` itself is validated)."""
+    if _depth_exceeds(table, _MAX_EXTRA_BODY_DEPTH + 4):
+        raise ValueError("model settings are nested too deeply")
 
 
 class ModelsSettings(Section):
@@ -232,6 +239,7 @@ class ModelsSettings(Section):
         extraction = data.get("extraction")
         if not isinstance(extraction, Mapping):
             return data
+        _check_inherited_depth(extraction)
         merged = dict(data)
         for name in _INHERITING_TABLES:
             own = data.get(name)
@@ -570,11 +578,15 @@ def _check_implicit_file(
         if not _is_loopback(model.base_url):
             problems.append(f"  models.{name}.base_url is not loopback")
     if problems:
-        raise ConfigError(
+        message = (
             f"./{DEFAULT_CONFIG_FILE} was picked up from the working directory and is not "
             "trusted:\n" + "\n".join(problems) + "\n"
             f"If you trust this file, pass --config {DEFAULT_CONFIG_FILE}"
         )
+        # Untrusted model settings are a usage error (exit 2), like invalid [models] values.
+        if any(".extra_body is set" in p for p in problems):
+            raise SettingsValidationError(message)
+        raise ConfigError(message)
 
 
 def _table(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -598,6 +610,8 @@ def _read_file(path: str | os.PathLike[str] | None) -> dict[str, Any]:
         raise ConfigError(f"cannot read config file {file}: {error.strerror}") from None
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"config file {file} is not valid TOML: {error}") from None
+    except RecursionError:
+        raise ConfigError(f"config file {file} is nested too deeply") from None
 
 
 def _from_env(env: Mapping[str, str]) -> dict[str, Any]:
