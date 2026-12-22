@@ -3,7 +3,7 @@
 Later stories add methods to ``Store``; existing signatures do not change.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any, NamedTuple, Protocol
@@ -239,6 +239,14 @@ class Store(Protocol):
         self, *, after: str | None = None, limit: int | None = None
     ) -> list[Claim]:
         """Current ``active`` versions ordered by ``version_id``, those after ``after`` only."""
+        ...
+
+    def list_current_claims(self) -> list[Claim]:
+        """Every current transaction version (``tx_to`` is ``None``), of any status."""
+        ...
+
+    def iter_current_chunks(self) -> Iterator[Chunk]:
+        """Chunks of current documents only, in path and chunk order; embeddings are left out."""
         ...
 
     def find_active(self, key: ClaimKey) -> list[Claim]:

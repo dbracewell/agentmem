@@ -672,6 +672,17 @@ class DuckDBStore:
         parameters = [ClaimStatus.ACTIVE.value, after, after]
         return [Claim.model_validate(row) for row in self._rows(*_limited(sql, parameters, limit))]
 
+    def list_current_claims(self) -> list[Claim]:
+        return self._claims("SELECT * FROM claims WHERE tx_to IS NULL ORDER BY version_id", [])
+
+    def iter_current_chunks(self) -> Iterator[Chunk]:
+        yield from self._chunks(
+            "SELECT c.* EXCLUDE (embedding), NULL AS embedding FROM chunks c "
+            "JOIN documents d ON d.doc_id = c.doc_id WHERE d.tx_to IS NULL "
+            "ORDER BY d.path, c.ord, c.chunk_id",
+            [],
+        )
+
     def find_active(self, key: ClaimKey) -> list[Claim]:
         return self.query_current(key.subject_id, predicate=key.predicate)
 
