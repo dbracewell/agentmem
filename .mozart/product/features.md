@@ -1,7 +1,8 @@
 # Features
 
 Derived from `README.md`. Priorities use MoSCoW. Priorities follow the README roadmap: Phases 1–4 build the
-working memory system (Must), and the research and evaluation layer is Should or Could. Items marked
+working memory system (Must). Since 2026-12-22 the project is research first, so the evaluation layer
+(F-12, F-13, F-21) is also Must, and new hardening work needs a reason tied to the research. Items marked
 *(inferred)* need the product owner's confirmation.
 
 ---
@@ -151,7 +152,7 @@ and `inspect_timeline`.
 **Open questions**
 - stdio only, or also HTTP/SSE transport?
 
-## F-12 Ablation flags — **Should**
+## F-12 Ablation flags — **Must** (raised from Should 2026-12-22)
 
 Toggleable configurations for research: `--disable-gardener`, `--overwrite-only`, `--tiering-mode`.
 
@@ -161,7 +162,7 @@ Toggleable configurations for research: `--disable-gardener`, `--overwrite-only`
 - `--tiering-mode` switches the model-size configurations.
 - Each run records which flags were active.
 
-## F-13 Evaluation harness & benchmark runners — **Should**
+## F-13 Evaluation harness & benchmark runners — **Must** (raised from Should 2026-12-22; next sprint)
 
 Automated runners for LongMemEval, LoCoMo and GraphRAG-Bench that report the core metrics.
 
@@ -169,17 +170,46 @@ Automated runners for LongMemEval, LoCoMo and GraphRAG-Bench that report the cor
 - One command runs a benchmark against a chosen configuration and writes results to a file.
 - Reports Answer F1 / LLM-judge accuracy by query type, contradiction-resolution accuracy, graph compression ratio, VRAM, throughput and P95 latency.
 - Runs can be reproduced (seeds, model versions and config are recorded).
+- *(Added 2026-12-22, gaps found by reading the harness; needed before the F-21 pilot.)*
+  - **LoCoMo is ingested once per conversation.** Today only GraphRAG-Bench is grouped
+    (`eval/harness.py:39`), so every LoCoMo question extracts its whole conversation again.
+  - **Query latency excludes ingestion.** For ungrouped benchmarks the timer starts before ingest
+    (`eval/harness.py:291-299`), so the reported P95 is not query latency.
+  - **The summary reports accuracy and F1 by query type**, and the graph compression ratio. Neither is in
+    `summary.json` today. LoCoMo's own question categories are kept in the result lines.
+  - **Questions can be selected by conversation or by a seeded sample.** `--limit N` only takes the first
+    N questions in the file.
+  - **An interrupted run can be resumed** without repeating finished questions.
+  - **A compare command** takes two or more runs over the same questions and reports paired differences with
+    confidence intervals. It refuses runs whose questions or judge differ. Errors and unreadable
+    verdicts are shown and never silently dropped.
+  - **An OpenAI model can be the judge** through `[models.judge]`, while every other model stays local.
+    - The client always sends `max_tokens` and `temperature` (`llm/openai_compat.py:122-129`), and
+      `extra_body` may not override them. Newer OpenAI models are expected to reject these (check the
+      current OpenAI docs), so the request must be adjustable per model. Local servers keep working unchanged.
+    - The API key comes from an environment variable and never appears in config, logs or results.
+    - Rate-limited judge calls (HTTP 429) are retried with a wait. A judge failure is reported as an error,
+      never as a wrong answer.
+    - Only the question, reference answer and system answer are sent, as today (`eval/judge.py:57-61`).
+    - The judge's exact model version and token use are recorded for each run.
 
 **Open questions**
-- Which LLM judge is used, and is a cloud judge acceptable for evaluation even though the system is local-first?
+- ~~Which LLM judge is used, and is a cloud judge acceptable?~~ Answered 2026-12-22: yes, an OpenAI model,
+  for grading only. The exact model is fixed in the F-21 protocol.
 
-## F-14 External baseline comparisons — **Could**
+## F-14 External baseline comparisons — **Should** (raised from Could 2026-12-22; after the F-21 pilot)
 
 Adapters to run hybrid vector RAG (dense + BM25), GraphRAG, LightRAG, Zep/Graphiti, Letta and Cognee on the same benchmarks.
 
 **Acceptance criteria**
 - At least the hybrid vector RAG baseline runs in the same harness.
 - Results from other baselines can be added through a common adapter interface.
+- After a "go" from the F-21 pilot, at least one external memory system runs in the same harness, with the
+  same models and questions. A paper claiming to beat "other approaches" needs this.
+
+**Open questions**
+- Which external system comes first? *(proposed: Zep/Graphiti, because it is also a temporal knowledge
+  graph and so the closest competitor)*
 
 ## F-15 "Repo & Paper Drift" custom corpus — **Could**
 
@@ -422,12 +452,92 @@ claims came from when no claim matches well enough.
 - Confirm on a larger run (for example LoCoMo `--limit 50`) whether the gap with `vector_rag` holds
   beyond the 14 drift items.
 
+## F-20 Restore a green CI on `main` — **Must** (next sprint; top priority, planned first)
+
+> **Added 2026-12-22 (product owner):** PR 193 was merged with a failing `test` job on Python 3.11 and
+> 3.13, so `ci-ok` is red on `main`. The human asked that it be fixed in the next sprint.
+
+The only failure is `tests/test_s023_docs_and_routing_tester.py:31`
+(`test_trust_docs_name_all_four_rejected_implicit_settings[config-docstring]`). The test requires
+the phrase "with or without" (an API key) in the trust text of the `src/agentmem/config.py` module docstring.
+The docstring now says "whether or not an API key is configured". The `agentmem.example.toml` trust
+header still has the expected phrase and passes. CI result: 1 failed, 2587 passed, 19 skipped.
+
+**Acceptance criteria**
+- The `config.py` module docstring uses the same "with or without an API key" wording as the
+  `agentmem.example.toml` trust header. The test stays strict and is not loosened, because it is there
+  to keep the two trust texts from drifting apart.
+- `uv run pytest -q` passes locally with no failures.
+- `ci-ok` is green on the fix's PR and on the push run to `main` afterwards. Both run URLs are recorded.
+- This story is planned first in the sprint. Other stories branch from the fixed `main`, so they start green.
+
+**Open questions**
+- Should merging with a red `ci-ok` be blocked by branch protection (follow-up U-50, a human step)? That
+  would stop this from happening again.
+
+## F-21 Research comparison: does AgentMem beat the alternatives? — **Must** (next sprint, after F-20 and the F-13 fixes)
+
+> **Added 2026-12-22 (product owner):** AgentMem is a research project first, to find out whether this
+> approach works better than others. If it does, the human writes a paper and then uses AgentMem in
+> other programs.
+
+A staged experiment whose rules are written down before the results are seen. A negative result is a valid outcome.
+
+**Acceptance criteria**
+- **Protocol first:** a short protocol document, approved by the human before the pilot, fixes the
+  hypotheses, datasets, systems, models, primary metric, judge and go/no-go rule.
+- **Development and test data are separate:** prompts, thresholds and bug fixes are tuned only on the
+  development part (drift, plus a few LoCoMo conversations). The remaining data is held out for the final
+  comparison. LoCoMo is split by conversation, never by question.
+- **Fair comparison:** all systems use the same answer model, embedder, judge, questions and a comparable
+  context budget. Any remaining difference (for example retrieval depth, now 8 chunks for `vector_rag`
+  and 10 for `agentmem`) is justified in the protocol.
+- **Model size (2026-12-22):** the main claim is about a small local model (3B–9B), which does all local
+  model work (extraction, Gardener and answering) in every system. The 27B model is a second data point: in
+  the pilot it runs only `vector_rag` and full AgentMem, to show whether a weak result comes from the
+  approach or from the small model. The small model is chosen on development data and named in the protocol.
+  If `gemma-4-E2B-it` passes the check below, the claim is worded "small local models up to 9B" instead of
+  "3B–9B" (approved by the human). The paper names the exact models tested and gives their effective and total
+  parameter counts from the model card.
+- **Small-model check before the pilot (2026-12-22):** the first candidate is `gemma-4-E2B-it`, which the human
+  already has. It is run on development data only, and the report gives the share of chunks whose extraction
+  failed, the F-19 miss diagnosis, and judge accuracy for `agentmem` and `vector_rag`. The protocol sets the
+  pass mark before the check is run. If the model fails it, the next candidate is a larger small model
+  (proposed: `gemma-4-E4B-it`, then a 7B–9B model). Every candidate tried is reported, including those that failed.
+- **Judging cost (2026-12-22):** before the pilot, a trial grades at most 50 development answers with the OpenAI
+  judge, and its measured token use gives a cost estimate for the pilot and for stage 2. The human sets the
+  spending limit from that estimate. No pilot judging starts before the limit is set.
+- **Judge (2026-12-22):** one OpenAI model, pinned to an exact version and the same for every run. It only
+  grades; it never extracts, consolidates or answers.
+- **Stage 1, pilot:** `vector_rag`, full AgentMem, and AgentMem with `--source-fallback off`,
+  `--disable-gardener` and `--overwrite-only` run on the same development questions. The claims-only run
+  shows how much of the score comes from the graph rather than from falling back to source text.
+- **Go/no-go:** the human decides from the pilot report whether to continue, change the approach or stop.
+- **Stage 2, full comparison (only after a "go"):** the held-out data, LongMemEval, and at least one
+  external memory system (F-14).
+- **Paired statistics:** systems are compared question by question, and each difference is reported with a
+  confidence interval that accounts for questions sharing a conversation, overall and by query type.
+- **Judge check:** the human grades a random sample of answers without seeing which system wrote them, and
+  agreement with the LLM judge is reported.
+- Costs are reported next to accuracy: ingest time, query latency and model calls.
+
+**Open questions**
+- What result counts as "better"? *(proposed: higher judge accuracy than `vector_rag` on update and temporal
+  questions, with a confidence interval above zero, and no meaningful loss on the other questions)*
+- ~~Which judge?~~ Answered 2026-12-22: an OpenAI model. Still open: which exact version, and the spending
+  limit for judging (the human is not sure yet; decided after the 50-answer trial above).
+- ~~Which model size is the claim about?~~ Answered 2026-12-22: small models, with 27B as a second data
+  point. First candidate: `gemma-4-E2B-it`, confirmed only if it passes the small-model check.
+- ~~Does the claim's size range need rewording?~~ Answered 2026-12-22: yes, if E2B passes the check (see
+  "Model size" above).
+
 ---
 
 ## Cross-cutting open questions
 
-- **Primary audience for v1:** daily-use tool or research testbed? This decides whether F-12/F-13 move up to Must.
-- **Milestone and deadline:** is there a target date (paper, demo), and is v1 all four roadmap phases?
+- ~~**Primary audience for v1:** daily-use tool or research testbed?~~ Answered 2026-12-22: research first,
+  then a paper if the results support it, then use in the human's other programs. F-12 and F-13 are now Must.
+- **Milestone and deadline:** is there a target venue or date for the paper?
 - **Hardware target:** what minimum consumer hardware (GPU/VRAM, Apple Silicon) must be supported?
 - **Packaging:** pip package, Docker, or both? How does the daemon run (CLI command, system service)?
 - **License** and whether the project is public or open source.

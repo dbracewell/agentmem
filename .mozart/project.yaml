@@ -2,6 +2,8 @@
 version: 1
 project: AgentMem
 team: default
+tracker:
+  provider: github
 git:
   provider: github
   integration_branch: mozart/integration
@@ -38,6 +40,11 @@ commands:
       eval/data/graphrag_bench/Corpus/novel.json
       eval/data/graphrag_bench/Questions/medical_questions.json
       eval/data/graphrag_bench/Questions/novel_questions.json
+    - git fetch origin
+    - git merge --no-ff origin/main
+    - git revert --no-edit c957454
+    - rm '$PLACEHOLDER'
+    - git revert --no-edit 6b6fc55
   setup: uv sync --extra dev
   lint: uv run ruff check src tests
   run: uv run agentmem --help

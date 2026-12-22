@@ -9,12 +9,21 @@ are ingested, duplicate entities pile up, outdated assumptions sit next to curre
 retrieval accuracy drops. Ingestion is treated as a one-time indexing step, so nothing cleans the knowledge
 up afterwards. Fixing it means re-indexing everything, which is expensive, or using cloud-heavy memory systems.
 
+## Purpose and order of work
+
+Decided by the product owner on 2026-12-22:
+
+1. **Research:** find out whether active consolidation of a temporal graph works better than other approaches.
+2. **Paper:** written if the results support it.
+3. **Reuse:** AgentMem then becomes the memory component in the product owner's other programs.
+
 ## Users
 
-- **Developers and power users running local AI agents or IDEs** who want a persistent, accurate memory over
-  their own Markdown notes, PDFs and code repositories, reached through MCP.
-- **Researchers studying agent memory** who need a reproducible testbed for active consolidation, temporal
-  reasoning and selective forgetting, with ablations and benchmark runners.
+- **Primary: researchers studying agent memory**, first of all the product owner, who need a reproducible
+  testbed for active consolidation, temporal reasoning and selective forgetting, with ablations and
+  benchmark runners.
+- **Later: developers and power users running local AI agents or IDEs** who want a persistent, accurate
+  memory over their own Markdown notes, PDFs and code repositories, reached through MCP.
 
 ## Vision statement
 
@@ -29,13 +38,18 @@ These are inferred from the README. The product owner should confirm them.
 
 - No cloud-hosted or multi-tenant service. The product is local-first and runs on one user's machine.
 - No dependency on frontier or cloud models for core operation. Larger models are optional and only used
-  for on-demand synthesis.
+  for on-demand synthesis. Research runs may use a cloud model (OpenAI) as the judge, for grading only.
 - No destructive overwrites of facts. Superseded claims are versioned, not deleted (except by deliberate
   decay of low-confidence noise).
 - No full re-indexing on update. Ingestion and consolidation are incremental.
 - No end-user GUI. The interfaces are MCP tools and the command line.
 
 ## Success criteria
+
+- **A trustworthy answer to the research question (F-21):** a fair, reproducible comparison on held-out data,
+  with rules fixed in advance. The criteria below are what the approach must show for a positive result. A
+  clear negative result still completes the research. The main claim is about small local models (3B–9B,
+  or "up to 9B" if `gemma-4-E2B-it` passes its check); a 27B model is a second data point.
 
 - **Answer quality:** Answer F1 and LLM-as-a-judge accuracy on single-hop, multi-hop and temporal queries
   (LongMemEval, LoCoMo, GraphRAG-Bench, custom Repo & Paper Drift corpus) beat the standard hybrid vector

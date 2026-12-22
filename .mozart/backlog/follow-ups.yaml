@@ -489,7 +489,9 @@
     call executes. Fix: consider rejecting any non-loopback base_url in an
     implicit ./agentmem.toml (even without an API key) in a future hardening
     change if prompt/data exfiltration from untrusted repos is in scope."
-  status: open
+  status: done
+  reason: config.py now rejects any non-loopback base_url in an implicit
+    ./agentmem.toml (S-020/L-490)
   created: 2026-12-15T03:06:55.409Z
 - id: U-48
   story: S-019
@@ -660,7 +662,7 @@
     called directly, bypassing EmbedderError wrapping. | Fix: Wrap Path.home()
     and Path(cache_dir).expanduser() in try/except RuntimeError and raise
     EmbedderError."
-  status: open
+  status: planned
   created: 2026-12-15T14:32:10.762Z
 - id: U-65
   story: S-048
@@ -669,7 +671,7 @@
     check compares os.fstat(fd).st_uid against real UID (os.getuid()) rather
     than effective UID (os.geteuid()), which is what the kernel uses for newly
     created directories. | Fix: Use os.geteuid() instead of os.getuid()."
-  status: open
+  status: planned
   created: 2026-12-15T14:32:10.762Z
 - id: U-66
   story: S-053
@@ -1233,7 +1235,7 @@
     engine.as_of(known_at=X) still reads superseded_by and provenance as of now;
     the shared builder already supports known_at, but changing it alters output,
     so it was out of scope for this refactor."
-  status: open
+  status: planned
   created: 2026-12-21T17:22:09.334Z
 - id: U-122
   story: S-066
@@ -1257,7 +1259,7 @@
     Python list/object memory overhead before hitting _MAX_RESPONSE_BYTES. |
     Fix: Accumulate into a bytearray with buf.extend(chunk) and return
     bytes(buf)."
-  status: open
+  status: planned
   created: 2026-12-21T17:38:45.092Z
 - id: U-124
   story: S-066
@@ -1295,7 +1297,7 @@
     clean_text also strips separator characters (Zl, Zp) and the explicit
     U+E0000-U+E0FFF tag range. Fix: Update the parenthetical to note control,
     format, separator, and tag characters are removed.'
-  status: open
+  status: planned
   created: 2026-12-21T17:43:06.919Z
 - id: U-127
   story: S-073
@@ -1343,7 +1345,7 @@
     _check_implicit_file also rejects embedding.cache_dir when set in an
     untrusted implicit ./agentmem.toml. Fix: mention embedding.cache_dir in the
     untrusted implicit agentmem.toml sentence of the module docstring."
-  status: open
+  status: planned
   created: 2026-12-21T18:42:30.813Z
 - id: U-132
   story: S-074
@@ -1365,7 +1367,7 @@
     _LARGE_TASKS. Fix: simplify the condition to `'extraction' in
     models.model_fields_set or
     bool(_LARGE_TASKS[settings.ablation.tiering_mode])`."
-  status: open
+  status: planned
   created: 2026-12-21T18:42:30.813Z
 - id: U-134
   story: S-080
@@ -1541,7 +1543,7 @@
     exception class name is preferred in this repo. Fix: catch Exception as
     error and log only the exception class name (e.g., logger.warning("closing
     the model router failed: %s", type(error).__name__)).'
-  status: open
+  status: planned
   created: 2026-12-21T19:40:09.276Z
 - id: U-148
   story: S-082
@@ -1613,7 +1615,7 @@
     logs debug info and emits a sanitized one-line
     `_error(type(error).__name__)` (or redacted message) before exiting with
     code 1."
-  status: open
+  status: planned
   created: 2026-12-21T19:49:37.839Z
 - id: U-154
   story: S-083
@@ -1621,7 +1623,7 @@
   text: "Remove tests/test_zz_scratch_mutation_check.py: Tracked scratch file that
     imports tests.test_ci_workflow and reads WORKFLOW; looks like leftover
     mutation-check scaffolding, not a real test."
-  status: open
+  status: planned
   created: 2026-12-21T19:54:57.063Z
 - id: U-155
   story: S-083
@@ -1667,7 +1669,7 @@
     cross-endpoint extra_body inheritance is intended per ADR-0010, and if
     extra_body is endpoint-specific, drop it when base_url differs (or document
     the behavior clearly)."
-  status: open
+  status: planned
   created: 2026-12-21T21:15:38.550Z
 - id: U-159
   story: S-002
@@ -1678,7 +1680,7 @@
     of ConfigError (partly pre-existing in _merge). Fix: enforce a modest
     maximum nesting depth in _check_extra_body and/or make _merge iterative (or
     catch RecursionError and raise ConfigError)."
-  status: open
+  status: planned
   created: 2026-12-21T21:15:38.550Z
 - id: U-160
   story: S-002
@@ -1689,7 +1691,7 @@
     validation. Fix: deep-copy inherited mapping values (copy.deepcopy) so
     mutating one model's nested extra_body cannot affect another model's
     settings or bypass validate_assignment."
-  status: open
+  status: planned
   created: 2026-12-21T21:15:38.550Z
 - id: U-161
   story: S-002
@@ -1700,7 +1702,7 @@
     whitespace, a reserved field could be overridden. Fix: consider comparing
     normalized keys (k.strip().lower()) against _RESERVED_BODY_KEYS as defense
     in depth."
-  status: open
+  status: planned
   created: 2026-12-21T21:15:38.550Z
 - id: U-162
   story: S-002
@@ -1737,7 +1739,7 @@
     offset. Fix: catch ValueError after json.JSONDecodeError inside the
     raw_decode block and raise fail(f'invalid JSON ({error})', base + start)
     from error."
-  status: open
+  status: planned
   created: 2026-12-21T21:20:07.995Z
 - id: U-165
   story: S-008
@@ -1757,7 +1759,9 @@
   text: "Run test_locomo_real.py from the main checkout: The engineer could not
     read eval/data from the worktree, so the full real parse has not been
     executed."
-  status: open
+  status: done
+  reason: S-010 ran test_locomo_real.py through the eval/data symlink and
+    locomo10.json parsed fully
   created: 2026-12-21T21:21:12.389Z
 - id: U-167
   story: S-009
@@ -1773,7 +1777,7 @@
   text: "Decide whether untrusted ./agentmem.toml may set extra_body:
     config.py::_check_implicit_file does not check extra_body; the reviewer
     asked for a separate review (not part of this story's acceptance criteria)."
-  status: open
+  status: planned
   created: 2026-12-21T21:25:54.176Z
 - id: U-169
   story: S-009
@@ -1792,7 +1796,7 @@
     ModelSettings._check_extra_body could pass 'response_format' through
     complete(). Fix: pop all keys in _RESERVED_BODY_KEYS (shared from
     agentmem.config) from self._extra_body in OpenAICompatibleClient.__init__."
-  status: open
+  status: planned
   created: 2026-12-21T21:35:15.470Z
 - id: U-171
   story: S-003
@@ -1823,7 +1827,7 @@
     bool values because bool subclasses int (True > 0 is True); not exploitable
     via AgentMemSystem.ingest_stats() which returns ints. Fix: add `and not
     isinstance(extraction_failed, bool)`."
-  status: open
+  status: planned
   created: 2026-12-21T21:49:06.724Z
 - id: U-174
   story: S-005
@@ -1856,7 +1860,7 @@
     unset-pin assertions in tests/eval/test_dataset_downloads.py and apply
     unpinning only via an explicit fixture or marker on mocked-download tests
     that serve synthetic bodies, keeping real pins active by default."
-  status: open
+  status: planned
   created: 2026-12-21T22:35:49.074Z
 - id: U-177
   story: S-012
@@ -1869,7 +1873,7 @@
     test_pins_are_well_formed. Fix: Require a pin by using SHA256[variant] /
     SHA256[name] (or raising DatasetError when missing) unless an explicit
     opt-out is provided."
-  status: open
+  status: planned
   created: 2026-12-21T22:35:49.074Z
 - id: U-178
   story: S-012
@@ -1898,7 +1902,7 @@
     'O_NOFOLLOW', 0))` (falling back to `os.path.islink` when `O_NOFOLLOW` is
     absent), verify `stat.S_ISREG(os.fstat(fd).st_mode)`, and read at most
     `MAX_FILE_BYTES` via `os.fdopen`."
-  status: open
+  status: planned
   created: 2026-12-22T01:11:54.997Z
 - id: U-180
   story: S-016
@@ -1913,5 +1917,568 @@
     cleaning and capping the returned project name with `clean_text()` (or
     documenting that callers must sanitize the return value before logging,
     displaying, or placing it into prompts)."
-  status: open
+  status: planned
   created: 2026-12-22T01:11:54.997Z
+- id: U-181
+  story: S-020
+  source: security_engineer
+  text: "[low] src/agentmem/config.py:202 — _depth_exceeds handles cycles via the
+    depth cap, but does not track visited container IDs or total node count. A
+    Python caller passing a DAG of shared dict/list references in overrides
+    (e.g., 30 levels deep with branching factor 2) passes depth <= 32 but causes
+    exponential CPU/time traversal before the 8 KiB size check runs. TOML and
+    JSON inputs cannot express shared references, so this is not reachable from
+    config files or env vars. Fix: optionally cap total nodes visited in
+    _depth_exceeds (e.g., reject after a few thousand nodes), which also bounds
+    copy.deepcopy work on Python-supplied DAGs without complicating cycle
+    handling."
+  status: open
+  created: 2026-12-22T02:31:03.623Z
+- id: U-182
+  story: S-020
+  source: security_engineer
+  text: "[low] agentmem.example.toml:4 — The trust comment is stale: it does not
+    mention that extra_body is rejected in an implicit ./agentmem.toml, and it
+    still states non-loopback base_url is rejected only when an API key is
+    configured (whereas config.py rejects any non-loopback base_url
+    unconditionally). Fix: update lines 4-7 of agentmem.example.toml to match
+    the module docstring in src/agentmem/config.py."
+  status: planned
+  created: 2026-12-22T02:31:03.623Z
+- id: U-183
+  story: S-020
+  source: security_engineer
+  text: "[low] src/agentmem/config.py:587 — Exit-code and error-type consistency:
+    _check_implicit_file raises SettingsValidationError (exit 2) only when
+    '.extra_body is set' is in problems, leaving api_key_env and non-loopback
+    base_url in an implicit file as ConfigError (exit 1). Similarly,
+    _merge/_drop_none raise plain ConfigError (exit 1) at depth > 64 rather than
+    SettingsValidationError (exit 2) for extra_body. Fix: leave as-is if
+    preserving existing exit-1 behavior for api_key_env/base_url is intentional;
+    otherwise consider raising SettingsValidationError uniformly for untrusted
+    [models.*] entries in _check_implicit_file."
+  status: open
+  created: 2026-12-22T02:31:03.623Z
+- id: U-184
+  story: S-020
+  source: security_engineer
+  text: "[low] src/agentmem/llm/openai_compat.py:58 —
+    OpenAICompatibleClient.__init__ calls copy.deepcopy(v) on
+    settings.extra_body without a depth/cycle guard. If an in-process caller
+    mutates settings.extra_body to contain a deeply nested or cyclic structure
+    after validation, __init__ raises RecursionError. Fix: no change required
+    for config-loaded settings (already bounded); optionally reuse
+    _depth_exceeds in OpenAICompatibleClient.__init__ before copy.deepcopy if
+    untrusted in-process mutation is a concern."
+  status: open
+  created: 2026-12-22T02:31:03.623Z
+- id: U-185
+  story: S-024
+  source: security_engineer
+  text: "low — src/agentmem/cli.py:364 — Pre-existing (outside S-024 diff):
+    _close_quietly() uses logger.exception(), which can log HTTP client
+    exception messages or tracebacks containing secrets when closing eval
+    resources. Fix: catch Exception as close_error and log only
+    type(close_error).__name__ with logger.error, matching engine.py:204."
+  status: planned
+  created: 2026-12-22T12:21:37.547Z
+- id: U-186
+  story: S-024
+  source: security_engineer
+  text: "low — src/agentmem/cli.py:199 — Pre-existing (outside S-024 diff):
+    cli.main() fallback except Exception logs exc_info=True at debug level and
+    prints '{type(error).__name__}: {error}', which may expose raw error
+    messages. Fix: consider aligning cli.main()'s unexpected-exception output
+    with mcp_server.main() (exception class name only on stderr)."
+  status: open
+  created: 2026-12-22T12:21:37.547Z
+- id: U-187
+  story: S-024
+  source: security_engineer
+  text: "low — src/agentmem/mcp_server.py:279 — Pre-existing (outside S-024 diff):
+    StoreError, EmbedderError, and OSError handlers print str(error) after
+    stripping control characters and collapsing whitespace; OSError messages can
+    include local filesystem paths. Fix: keep as-is if local stderr diagnostics
+    are intended, or redact filesystem paths if MCP server stderr is shared with
+    untrusted clients."
+  status: open
+  created: 2026-12-22T12:21:37.547Z
+- id: U-188
+  story: S-025
+  source: engineer-2
+  text: "Restore .mozart planning files after the S-025 back-merge: c957454
+    removed or rolled back files that exist on origin/main; promoting would
+    propagate that to main."
+  status: open
+  created: 2026-12-22T12:49:48.703Z
+- id: U-189
+  story: S-025
+  source: engineer-2
+  text: "Let back-merge stories carry main's .mozart files: Mozart's path revert
+    turns main's planning files into deletions at the next promotion, and
+    ADR-0015 repeats the back-merge after every promotion."
+  status: open
+  created: 2026-12-22T12:53:37.380Z
+- id: U-190
+  story: S-028
+  source: security_engineer
+  text: "low | src/agentmem/embed/fastembed_embedder.py:70 | The new expanduser()
+    error message interpolates raw {cache_dir} instead of {cache_dir!r},
+    allowing control characters or newlines from env/config values into logged
+    error text (log injection). Fix: Use {cache_dir!r} in the EmbedderError
+    message (matching {model!r} on line 53); the existing regex test still
+    passes."
+  status: open
+  created: 2026-12-22T14:32:44.464Z
+- id: U-191
+  story: S-028
+  source: security_engineer
+  text: "low | src/agentmem/embed/fastembed_embedder.py:21 | Pre-existing:
+    Path.mkdir(mode=0o700, parents=True, exist_ok=True) applies mode 0o700 only
+    to the final directory component; newly created intermediate parent
+    directories use 0o777 & ~umask. Fix: Optionally create/verify intermediate
+    directories with restrictive modes if cache_dir may be placed under shared
+    directories, or document that only the leaf directory is enforced as 0o700."
+  status: open
+  created: 2026-12-22T14:32:44.464Z
+- id: U-192
+  story: S-027
+  source: security_engineer
+  text: "LOW — src/agentmem/ingest/project.py:91: O_NOFOLLOW guards only the final
+    path component (the manifest filename), not parent directories of root. Fix:
+    No change required for user-configured local roots (matches
+    ingest/loaders.py); if untrusted parent paths are ever supported, open root
+    with O_DIRECTORY and traverse with dir_fd + O_NOFOLLOW."
+  status: open
+  created: 2026-12-22T14:46:19.775Z
+- id: U-193
+  story: S-027
+  source: security_engineer
+  text: "LOW — src/agentmem/ingest/project.py:90: On platforms lacking
+    os.O_NOFOLLOW (e.g., Windows), getattr(os, 'O_NOFOLLOW', 0) falls back to 0,
+    leaving a TOCTOU window after the path.is_symlink() pre-check. Fix: No
+    change required on POSIX; documented behavior matches ingest/loaders.py.
+    Revisit only if Windows reparse-point/TOCTOU hardening becomes a
+    requirement."
+  status: open
+  created: 2026-12-22T14:46:19.775Z
+- id: U-194
+  story: S-027
+  source: security_engineer
+  text: "LOW — src/agentmem/ingest/project.py:73: If a README's first heading
+    cleans to empty, project_name skips the whole README file and moves to the
+    next candidate rather than checking subsequent headings in the same file.
+    Fix: Optional UX hardening: if desired, clean inside _readme_title before
+    returning so later valid headings in the same README can still be
+    considered."
+  status: open
+  created: 2026-12-22T14:46:19.775Z
+- id: U-195
+  story: S-030
+  source: security_engineer
+  text: "low: src/agentmem/eval/runs.py:48 - _refuse_symlink(results) runs before
+    child os.open/os.replace calls, and os.O_NOFOLLOW only protects the final
+    path component, leaving a narrow intermediate-directory TOCTOU race if the
+    run directory is shared and writable by another local user. Fix: open the
+    results directory with os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW and perform
+    child opens and os.replace using dir_fd."
+  status: open
+  created: 2026-12-22T16:34:33.140Z
+- id: U-196
+  story: S-030
+  source: security_engineer
+  text: "low: src/agentmem/eval/runs.py:22 - _open_private uses mode 0o644
+    (preserving previous behaviour), making benchmark questions, answers,
+    predictions, and truncated exception messages world-readable subject to
+    umask on multi-user machines. Fix: if run outputs do not need to be readable
+    by other local users, tighten _MODE to 0o600 and create the results
+    directory with mode 0o700."
+  status: open
+  created: 2026-12-22T16:34:33.140Z
+- id: U-197
+  story: S-030
+  source: security_engineer
+  text: 'low: src/agentmem/eval/runs.py:45 - results_path relies on
+    Path(benchmark).name != benchmark without checking isinstance(benchmark,
+    str) or disallowing backslashes and control characters. Fix: validate
+    isinstance(benchmark, str) and match an allowlist such as r"[A-Za-z0-9._-]+"
+    while rejecting "." and "..".'
+  status: open
+  created: 2026-12-22T16:34:33.140Z
+- id: U-198
+  story: S-030
+  source: security_engineer
+  text: "low: src/agentmem/eval/runs.py:146 - _replace unconditionally unlinks
+    temporary in its finally block, which would remove a pre-existing file if
+    O_EXCL raised FileExistsError (infeasible collision with 128-bit
+    secrets.token_hex(8), minor hygiene). Fix: track created = False before
+    _open_private(temporary, os.O_EXCL), set it True after opening, and unlink
+    in finally only when created and not yet replaced."
+  status: open
+  created: 2026-12-22T16:34:33.140Z
+- id: U-199
+  story: S-030
+  source: security_engineer
+  text: "low: src/agentmem/config.py:446 - git_dirty() disables
+    core.fsmonitor=false, but git status --porcelain can still invoke
+    filter.*.clean commands configured in an untrusted repository's .git/config
+    when index entries are stat-dirty. Fix: acceptable for a local CLI run in a
+    trusted repository; document the trust assumption or ignore git_dirty when
+    running against untrusted directories."
+  status: open
+  created: 2026-12-22T16:34:33.140Z
+- id: U-200
+  story: S-040
+  source: engineer-3
+  text: "Document eval-sample and eval-agreement in docs/usage.md: The human check
+    is a manual step, and the story's expected areas did not include docs."
+  status: open
+  created: 2026-12-22T16:37:43.460Z
+- id: U-201
+  story: S-040
+  source: security_engineer
+  text: "low | src/agentmem/eval/human_check.py:286 | _read_text does not catch
+    OSError and wrap it in HumanCheckError (CLI still exits 1 via cli.py, but
+    direct callers receive raw OSError and a symlink swap race raising ELOOP
+    skips the friendly symlink error message). Fix: catch OSError inside
+    _read_text and raise HumanCheckError with clean(path) and error.strerror (or
+    a specific message for errno.ELOOP)."
+  status: open
+  created: 2026-12-22T16:45:47.255Z
+- id: U-202
+  story: S-040
+  source: security_engineer
+  text: "low | src/agentmem/eval/runs.py:116 | RunDir._open_read (used by
+    human_check._candidates and _system via key.json's run path) does not use
+    O_NONBLOCK, verify stat.S_ISREG, or bound read size, unlike
+    human_check._read_text; a malicious run directory or tampered key.json
+    pointing to a FIFO, device, or huge file could hang or exhaust memory. Fix:
+    harden RunDir._open_read (or its callers) with O_NONBLOCK, a stat.S_ISREG
+    check, and a bounded read size as a follow-up in RunDir."
+  status: open
+  created: 2026-12-22T16:45:47.255Z
+- id: U-203
+  story: S-040
+  source: security_engineer
+  text: 'low | src/agentmem/eval/human_check.py:255 | _read_answers materialises
+    the entire CSV with list(csv.reader(...)) and pads short rows to len(header)
+    (line 268), which allows high memory allocation from a crafted <=32 MiB CSV
+    with many empty rows or a wide header. Fix: iterate directly over csv.reader
+    without calling list(), and replace row padding with bounds-checked indexing
+    (row[col] if col < len(row) else "").'
+  status: open
+  created: 2026-12-22T16:45:47.255Z
+- id: U-204
+  story: S-040
+  source: security_engineer
+  text: "low | src/agentmem/eval/human_check.py:181 | _neutralise uses
+    str.lstrip() before checking _FORMULA_STARTS, which does not strip
+    non-whitespace invisible/format characters such as U+FEFF (BOM) or U+200B
+    (zero-width space) that might precede a formula trigger. Fix: strip leading
+    Unicode format/control characters (or check after skipping chars in
+    categories Cf/Cc and whitespace) before testing _FORMULA_STARTS."
+  status: open
+  created: 2026-12-22T16:45:47.255Z
+- id: U-205
+  story: S-040
+  source: security_engineer
+  text: "low | src/agentmem/eval/human_check.py:191 | _candidates does not
+    validate that manifest['started_at'] is str | None before writing key.json,
+    while _read_key rejects any other type at line 243, so a malformed run
+    manifest can produce a key.json that eval-agreement refuses to read. Fix:
+    validate isinstance(started_at, str | None) in _candidates and raise
+    TypeError('started_at') otherwise."
+  status: open
+  created: 2026-12-22T16:45:47.255Z
+- id: U-206
+  story: S-043
+  source: security_engineer
+  text: "low - src/agentmem/llm/openai_compat.py:314: _read_usage checks `key in
+    name` before stripping non-printable characters, so a server echoing the API
+    key with an embedded control or zero-width character (e.g. \\x00, \\x1b,
+    \\u200b) bypasses the check and stripping reconstructs the plaintext key in
+    Usage.model_replies. Fix: compute `cleaned = ''.join(c for c in name if
+    c.isprintable()).strip()` first, check `not (key and (key in name or key in
+    cleaned))`, and only then truncate `cleaned[:_MAX_MODEL_NAME]`."
+  status: open
+  created: 2026-12-22T17:24:39.264Z
+- id: U-207
+  story: S-043
+  source: security_engineer
+  text: "low - src/agentmem/config.py:173: `rate_limit_retries` has no upper bound
+    (`NonNegativeInt`) and is allowed from an untrusted implicit
+    `./agentmem.toml`, so a typo or hostile repo config can stall calls
+    indefinitely on HTTP 429. Fix: add a reasonable upper bound, e.g.
+    `Annotated[int, Field(ge=0, le=20)]`."
+  status: open
+  created: 2026-12-22T17:24:39.264Z
+- id: U-208
+  story: S-043
+  source: security_engineer
+  text: "low - src/agentmem/llm/openai_compat.py:168: `_read_usage(data,
+    self._key)` and `_read_reply(data, budget)` each call `json.loads(data)` on
+    the same up-to-8 MiB response body, doubling CPU/memory work on large or
+    deeply nested replies. Fix: parse `data` once in `_request` (catching
+    `ValueError`/`RecursionError`) and pass the parsed object to both
+    extractors."
+  status: open
+  created: 2026-12-22T17:24:39.264Z
+- id: U-209
+  story: S-043
+  source: security_engineer
+  text: 'low - src/agentmem/llm/openai_compat.py:268: `_read_error_body` does not
+    short-circuit when `Content-Length` already exceeds `_MAX_ERROR_BYTES` (64
+    KiB), unlike the 2xx path in `_post`. Fix: check `Content-Length` before
+    iterating `_raw_chunks(response)` and return `b""` immediately if the
+    declared length exceeds `_MAX_ERROR_BYTES`.'
+  status: open
+  created: 2026-12-22T17:24:39.264Z
+- id: U-210
+  story: S-035
+  source: security_engineer
+  text: "[low] src/agentmem/eval/selection.py:145 — load_development() checks
+    exists()/is_symlink()/is_file() before path.open('rb') without
+    os.O_NOFOLLOW/os.fstat (TOCTOU, inconsistent with runs.py), and does not
+    check parent directories for symlinks (a broken eval/protocol symlink
+    silently returns None/no guard). Fix: walk/check parent components for
+    symlinks, open with os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK (where supported),
+    and verify stat.S_ISREG(os.fstat(fd).st_mode) before reading."
+  status: open
+  created: 2026-12-22T18:15:31.366Z
+- id: U-211
+  story: S-035
+  source: security_engineer
+  text: "[low] src/agentmem/eval/selection.py:155 — tomllib.loads() raises
+    RecursionError on deeply nested TOML within the 64 KiB cap (e.g., 3000
+    nested '[' brackets), which bypasses except (OSError, ValueError) and exits
+    1 instead of 2 (still fails closed). Fix: catch (OSError, ValueError,
+    RecursionError) when parsing splits.toml and raise SelectionError."
+  status: open
+  created: 2026-12-22T18:15:31.366Z
+- id: U-212
+  story: S-035
+  source: security_engineer
+  text: "[low] src/agentmem/eval/selection.py:128 — When sample is None, prepare()
+    validates the dataset in one pass and returns a fresh stream() that re-reads
+    the dataset during run_benchmark(); if the file changes between reads
+    (TOCTOU), held-out items could bypass the guard and manifest.held_out would
+    be stale. Fix: validate the dataset hash/mtime/inode across passes or
+    enforce the guard in the single run stream before ingesting each group or
+    invoking models."
+  status: open
+  created: 2026-12-22T18:15:31.366Z
+- id: U-213
+  story: S-035
+  source: security_engineer
+  text: "[low] src/agentmem/eval/selection.py:179 — Direct Python callers passing
+    an unexpected split string (outside SPLITS) are silently treated as
+    'held-out' because _filter() only compares split == DEV (CLI is safe via
+    argparse choices). Fix: validate that split is None or in SPLITS in select()
+    and prepare(), raising SelectionError otherwise."
+  status: open
+  created: 2026-12-22T18:15:31.366Z
+- id: U-214
+  story: S-035
+  source: security_engineer
+  text: "[low] src/agentmem/eval/selection.py:146 — Per spec, a missing
+    CWD-relative eval/protocol/splits.toml disables the guard, so running
+    agentmem eval locomo --data ... from outside the repo root silently skips
+    the held-out guard (manifest records held_out: null). Fix: consider printing
+    a clear warning to stderr when a guarded benchmark runs without
+    eval/protocol/splits.toml."
+  status: open
+  created: 2026-12-22T18:15:31.366Z
+- id: U-215
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/harness.py:185 - isinstance(index, int) accepts
+    bool values (True/False), so a malformed result line with index false/true
+    is treated as index 0/1. Fix: Use isinstance(index, int) and not
+    isinstance(index, bool) when validating result line indices in
+    check_output()."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-216
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/harness.py:193 - check_output() does not validate
+    the types of attempts (line 387), manifest seconds (lines 314-321),
+    git_dirty (lines 316-317), or that each ingests.jsonl entry is a JSON
+    object, so corrupt or tampered values pass validation and fail after the run
+    is marked running. Fix: Validate in check_output() that optional attempts is
+    a positive non-bool int, optional seconds is a finite non-negative non-bool
+    number, git_dirty is bool or None, and each ingests.jsonl record is a dict."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-217
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/harness.py:241 - When
+    manifest.get('questions_hash') is None or missing, _differences() skips the
+    questions_hash comparison (documented for stream runs, with kept lines still
+    checked per item_hash), allowing unanswered items to change silently on
+    resume if questions_hash is removed or nulled. Fix: Optionally distinguish
+    explicit stream runs from missing/tampered hashes (e.g., record a mode flag
+    or require questions_hash for CLI runs)."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-218
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/runs.py:109 - RunDir.replace_result() reads,
+    JSON-parses, and atomically rewrites the entire results/<benchmark>.jsonl
+    (up to 512 MiB) for every retried item, leading to O(N^2) I/O and CPU
+    amplification when resuming runs with many errors. Fix: Append replacement
+    lines during resume and deduplicate keeping the latest entry per index
+    during ordering/reading, or rewrite once at completion if crash semantics
+    permit."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-219
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/selection.py:165 - For non-sample runs, prepare()
+    reads the dataset once for held-out checks and questions_hash, then returns
+    a second lazy stream that run_benchmark() consumes without re-running
+    held-out checks or verifying that its questions_hash matches pass 1 (minor
+    local TOCTOU if the dataset changes mid-run). Fix: Optionally verify the
+    running questions_hash and held-out guard during the second pass in
+    _run_items() and abort on mismatch."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-220
+  story: S-036
+  source: security_engineer
+  text: "low: src/agentmem/eval/harness.py:312 - There is no file lock held on the
+    run directory between check_output() and run.start()/run.resume() (or during
+    the run), so two concurrent invocations targeting the same --out directory
+    could race and overwrite each other. Fix: Optionally acquire a non-blocking
+    exclusive advisory lock file in RunDir for the lifetime of the run and raise
+    RunRefused if already locked."
+  status: open
+  created: 2026-12-22T18:37:09.102Z
+- id: U-221
+  story: S-037
+  source: security_engineer
+  text: "low | src/agentmem/eval/judging.py:228 | _drop_verdicts overwrites
+    results and sets manifest['judge'] = None without unlinking summary.json; if
+    --rejudge fails or is interrupted before a run's finally block runs,
+    summary.json remains stale relative to the dropped verdicts. Fix: Call
+    loaded.run.summary_path.unlink(missing_ok=True) inside _drop_verdicts before
+    calling write_results/write_manifest, matching RunDir.start() and
+    RunDir.resume()."
+  status: open
+  created: 2026-12-22T19:16:40.515Z
+- id: U-222
+  story: S-037
+  source: security_engineer
+  text: "low | src/agentmem/eval/judging.py:154 | An errored line (error is not
+    None) missing the 'verdict' key bypasses summarize() and triggers an
+    unhandled KeyError at line 185 instead of exiting 1 cleanly; also
+    isinstance(index, int) accepts bool and negative integers. Fix: Validate
+    type(index) is int and index >= 0 in _load, and require 'verdict' to exist
+    (or use line.get('verdict') is not None in judge_runs) so malformed runs
+    always raise JudgingError."
+  status: open
+  created: 2026-12-22T19:16:40.515Z
+- id: U-223
+  story: S-037
+  source: security_engineer
+  text: "low | src/agentmem/eval/judging.py:202 | judge_runs does not validate
+    sample >= 1 internally (only the CLI checks it); a direct caller passing
+    sample < 0 with rejudge=True raises ValueError in rng.sample after
+    _drop_verdicts has already deleted existing verdicts. Fix: Validate sample
+    >= 1 at the top of judge_runs before creating the judge or modifying runs."
+  status: open
+  created: 2026-12-22T19:16:40.515Z
+- id: U-224
+  story: S-037
+  source: security_engineer
+  text: "low | src/agentmem/eval/judging.py:110 | judge_lines catches broad
+    Exception and writes clean(f'{type(error).__name__}: {error}', _MAX_ERROR)
+    into results/*.jsonl (and logs raw line.get('item_id') at line 108); while
+    LLMError from OpenAICompatibleClient is free of secrets, an unexpected
+    exception could persist sensitive details. Fix: Only include str(error) for
+    known-safe LLMError instances (record just the class name for unexpected
+    exceptions), and pass line.get('item_id') through clean() in the debug log."
+  status: open
+  created: 2026-12-22T19:16:40.515Z
+- id: U-225
+  story: S-037
+  source: security_engineer
+  text: "low | src/agentmem/eval/judging.py:234 | When --rejudge runs on a run
+    with no eligible answered items, _drop_verdicts sets manifest['judge'] =
+    None but leaves stale 'judge', 'judge_host', and 'task:judge' keys inside
+    manifest['model_ids']. Fix: Remove 'judge', 'judge_host', and 'task:judge'
+    from manifest['model_ids'] inside _drop_verdicts when clearing
+    manifest['judge']."
+  status: open
+  created: 2026-12-22T19:16:40.515Z
+- id: U-226
+  story: S-038
+  source: engineer-1
+  text: "Decide whether an untrusted ./agentmem.toml may set
+    eval.judge_token_limit: If the judge base_url comes from an environment
+    variable, a cloned repository's config file could supply a very large
+    spending limit."
+  status: open
+  created: 2026-12-22T19:21:49.202Z
+- id: U-227
+  story: S-038
+  source: security_engineer
+  text: "low — src/agentmem/eval/judging.py:113 — Budget.check() compares total >=
+    limit and appends after the call with no cross-process lock or pre-call
+    reservation. Concurrent eval/eval-judge processes sharing a working
+    directory can both pass check() before either records usage, and a single
+    process can overshoot limit by up to one call's tokens (expected under the
+    check-before-call wording). Fix: if concurrent runs against a paid judge are
+    expected, guard check/reserve/record with an advisory file lock (e.g.
+    fcntl.flock on a sidecar lock file) or subtract a pre-call estimate."
+  status: open
+  created: 2026-12-22T19:30:30.574Z
+- id: U-228
+  story: S-038
+  source: security_engineer
+  text: "low — src/agentmem/eval/judging.py:42 — LEDGER is relative to the current
+    working directory (as specified by the story), so running from a different
+    CWD starts a separate ledger at 0 tokens rather than enforcing a single
+    per-user/account cap. Fix: document this limitation clearly, or consider an
+    optional global/user-scoped ledger path if cross-directory enforcement is
+    needed later."
+  status: open
+  created: 2026-12-22T19:30:30.574Z
+- id: U-229
+  story: S-038
+  source: security_engineer
+  text: "low — src/agentmem/eval/runs.py:191 — O_NOFOLLOW only protects the leaf
+    filename (not symlinked eval/ or eval/runs/ parent directories), append_line
+    relies on the earlier total() check instead of checking O_NONBLOCK/S_ISREG
+    on the opened write descriptor, and _MODE = 0o644 creates the ledger
+    world-readable (metadata only: timestamps, run paths, item ids, model names,
+    token counts). Fix: optionally use 0o600 for the ledger, verify S_ISREG on
+    the write fd (or open with O_NONBLOCK), and check parent components if
+    symlinked workspace subdirectories are in scope."
+  status: open
+  created: 2026-12-22T19:30:30.574Z
+- id: U-230
+  story: S-038
+  source: security_engineer
+  text: "low — src/agentmem/config.py:617 — _check_implicit_file blocks
+    non-loopback base_url, api_key_env, extra_body, and embedding.cache_dir, but
+    does not block eval.judge_token_limit. If a user already has a remote judge
+    configured via environment variables and runs without --config inside an
+    untrusted repo, its ./agentmem.toml could set a large judge_token_limit.
+    Fix: consider adding eval.judge_token_limit to the keys rejected by
+    _check_implicit_file for untrusted implicit ./agentmem.toml files."
+  status: open
+  created: 2026-12-22T19:30:30.574Z
+- id: U-231
+  story: S-038
+  source: security_engineer
+  text: "low — src/agentmem/eval/judging.py:347 — In judge_runs() with --rejudge,
+    create_judge() is called before budget.check(). When already at the limit no
+    request is made and no verdicts are dropped, but credentials/HTTP client are
+    still initialized unnecessarily. Fix: run the pre-drop budget.check() before
+    calling create_judge() when rejudge is True and there are answered items."
+  status: open
+  created: 2026-12-22T19:30:30.574Z

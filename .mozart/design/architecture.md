@@ -1,18 +1,14 @@
 # AgentMem — Technical Architecture
 
-Status: v1, revised 2026-12-21 (second revision) for F-19 (recover facts that claim extraction
-misses: miss diagnosis, source context for code files, source fallback in the answer step; §11,
-ADR-0012..0014, epic E-12). Earlier revisions: F-18 (§10, ADR-0009..0011, E-11) and F-17 (§9,
-ADR-0008, E-10), both now built; sprint 3 (F-16, CI first).
+Status: v1, revised 2026-12-22 for the research comparison: the F-13 harness gaps, F-21 and F-14 (§13,
+ADR-0016..0019, epics E-14..E-16).
+Earlier revisions, all now built: F-20 (§12, ADR-0015, E-13), F-19 (§11, ADR-0012..0014, E-12), F-18
+(§10, ADR-0009..0011, E-11), F-17 (§9, ADR-0008, E-10) and F-16 (CI first).
 Owner: Tech Manager. Inputs: `README.md`, `.mozart/product/vision.md`, `.mozart/product/features.md`.
-Decisions: `.mozart/product/decisions/ADR-0001..0014`.
+Decisions: `.mozart/product/decisions/ADR-0001..0019`.
 
-State on the integration branch (2026-12-21): E-1..E-11 are built, including CI, the real-dataset
-work of §9 (S-008..S-013) and the real-model-server work of §10 (S-001..S-007: `own_router`,
-`extra_body`, model-table inheritance, reasoning replies, `ExtractionFailed`/`extraction_failed`,
-`model_endpoints`, `structured_output`). Not built yet: everything in §11 (E-12). None of its new
-names (`SourceContext`, `SourceFallback`, `SourcePassage`, `explain()`, `QuerySettings`,
-`ablation.source_fallback`) exist in `src/` yet.
+State on the integration branch (2026-12-22, after sprint 5): E-1..E-13 are built (S-001..S-028).
+Not built yet: §13 (E-14, E-15). E-16 is blocked until the pilot's "go".
 
 ### Epic map (`.mozart/backlog/epics/`)
 
@@ -29,12 +25,19 @@ names (`SourceContext`, `SourceFallback`, `SourcePassage`, `explain()`, `QuerySe
 | E-9 CI + baseline tests + hardening | F-16 | high | `.github/`, `scripts/`, `tests/`, hardening touches | S-044..S-052 |
 | E-10 Real benchmark data: verify + pin | F-17 | low | `eval/datasets/`, `tests/eval/realdata/`, `tests/fixtures/eval_*` | none (done) |
 | E-11 Eval against a real model server | F-18 | medium | `llm/{base,openai_compat}.py`, `config.py` (`ModelSettings`, `ModelsSettings`), `engine.py` (open/close), `eval/baselines/agentmem_adapter.py`, `eval/harness.py`, `cli.py` (`_open_engine`, `_eval`), `docs/usage.md` | none (done) |
-| E-12 Recover facts extraction misses | F-19 | medium | `eval/diagnosis.py` (new), `extract/{prompts,extractor,context}.py`, `ingest/{pipeline,project}.py`, `query/{fallback,synthesis}.py`, `engine.py` (answer path), `config.py` (`QuerySettings`, `SourceConfig.project`, `AblationSettings.source_fallback`), `eval/baselines/agentmem_adapter.py`, `eval/harness.py`, `cli.py` (flag), `docs/` | new (§11) |
+| E-12 Recover facts extraction misses | F-19 | medium | `eval/diagnosis.py` (new), `extract/{prompts,extractor,context}.py`, `ingest/{pipeline,project}.py`, `query/{fallback,synthesis}.py`, `engine.py` (answer path), `config.py` (`QuerySettings`, `SourceConfig.project`, `AblationSettings.source_fallback`), `eval/baselines/agentmem_adapter.py`, `eval/harness.py`, `cli.py` (flag), `docs/` | none (done) |
+| E-13 Restore a green CI on `main` | F-20 | low | `config.py` (module docstring only) | none (done) |
+| E-14 Benchmark runs that can be trusted and compared | F-13 | high | `eval/{harness,runs,summary,selection,judging,compare,commands}.py`, `eval/types.py`, `llm/{openai_compat,usage}.py`, `config.py` (`ModelSettings`, `EvalSettings`) | new (§13.1-13.5) |
+| E-15 Research comparison, protocol to pilot | F-21 | medium | `eval/baselines/`, `query/{fallback,synthesis}.py`, `eval/human_check.py`, `eval/protocol/` (repo root), `docs/` | new (§13.6-13.8) |
+| E-16 First external memory system | F-14 | medium | `eval/baselines/` | blocked until "go" |
 
-Next-sprint priority: F-19 (E-12) is the only open feature (Should). Its first story (miss
-diagnosis) goes first so the other two can be measured against it; see §11.5 for the order.
+The story ids listed for E-2..E-9 use an older numbering and do not match the current files in
+`.mozart/backlog/stories/`, where S-020..S-024 are different, finished stories.
 
-Sprint-3 planning rule (product owner, F-16): S-049, S-050 and S-051 open the sprint (S-049
+Next-sprint priority: E-14, then E-15 (both Must), in the order of §13.9. New hardening work needs a
+reason tied to the research (features.md).
+
+Earlier sprint-3 planning rule (product owner, F-16): S-049, S-050 and S-051 open the sprint (S-049
 alone, then S-050 with S-051 alongside, per ADR-0007), and every other sprint-3 story depends on S-050. If that does not fit in the velocity, Should/Could work and
 E-9 hardening (S-044..S-048, S-052) move to sprint 4 first.
 
@@ -228,7 +231,10 @@ Global flags: `--config PATH` (default `./agentmem.toml`), `--db PATH`, `--disab
 | `agentmem merges list` / `agentmem merges undo MERGE_ID` | Audit / undo (F-5). |
 | `agentmem query "TEXT" [--as-of ISO] [--known-at ISO] [--debug]` | Search; `--debug` prints router class. |
 | `agentmem timeline SUBJECT [PREDICATE]` | Print bitemporal history. |
-| `agentmem eval BENCH --config CFG [--limit N] [--out DIR]` | Run benchmark (F-13). |
+| `agentmem eval BENCH --config CFG [--limit N] [--out DIR]` | Run benchmark (F-13). §13.3 adds `--group`, `--sample`, `--split`, `--held-out`, `--no-judge`, `--resume`, `--overwrite`. |
+| `agentmem eval-judge RUN...` | Grade saved answers that have no verdict (§13.4). |
+| `agentmem eval-compare BASE RUN...` | Paired differences with confidence intervals (§13.5). |
+| `agentmem eval-sample RUN...` / `agentmem eval-agreement DIR` | Blind human check of the judge (§13.7). |
 
 Exit code 0 on success, 2 on usage errors, 1 on runtime errors. Logging via stdlib `logging`
 (stderr; **never stdout in `serve`**, stdout is the MCP channel).
@@ -273,6 +279,18 @@ db_path = ".agentmem/memory.duckdb"
 [query]     fallback_min_claim_score = 0.6; fallback_max_passages = 5
 [eval]      system = "agentmem"; diagnose = true                  # F-19, ADR-0014
 ```
+
+Keys added by §13 (defaults keep today's behaviour):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `models.*.max_tokens_field` | `"max_tokens"` | or `"max_completion_tokens"` (ADR-0017) |
+| `models.*.send_temperature` | `true` | `false` leaves `temperature` out of the request |
+| `models.*.rate_limit_retries` | `5` | retries after HTTP 429; `0` turns them off |
+| `eval.judge_token_limit` | unset | total judge tokens; required for a judge on another machine |
+| `eval.top_k` | unset | retrieval depth of every system; unset keeps 8 (`vector_rag`) and 10 (`agentmem`) |
+| `query.context_max_chars` | unset | cap on evidence text per answer call (ADR-0019) |
+| `query.passage_max_chars` | `800` | cap on one source passage |
 
 ---
 
@@ -373,6 +391,9 @@ After step 2, the human enables branch protection requiring `ci-ok` on `main` an
 `uv run mypy` and `uv run pytest -q`. Branches started before S-049 merged must be rebased and
 reformatted.
 
+After every promotion, `main` is merged back into `mozart/integration` with a merge commit before new
+stories branch, and a promote PR is never merged with `ci-ok` red (ADR-0015).
+
 ---
 
 ## 7. Concurrency & runtime (ADR-0005)
@@ -406,6 +427,7 @@ gets a clear error ("database is in use by `agentmem serve`").
 | `require_ci: true` with no workflow yet (bootstrap) | S-049 is the only PR merged without checks (Mozart's grace behaviour, or merged by hand). S-050's PR runs the new workflow on itself. |
 | "Green locally" ≠ "green on GitHub" (F-16 was missed in sprint 2) | Done = `ci-ok` green on the PR, plus a green push run on `main` after promotion, with run URLs recorded (§6.2). |
 | Job renames break required checks | Branch protection and Mozart depend only on the `ci-ok` aggregate job. |
+| Squash promotions leave `main` and `mozart/integration` with an old merge base, so promotions conflict and a wrong resolution reaches `main` (F-20) | Merge `main` back with a merge commit after each promotion; resolve conflicts on `mozart/integration`; branch protection on `ci-ok` (ADR-0015, U-50). |
 | Package data missing from the wheel | CI `build` job: `scripts/check_wheel.py` + installed-wheel smoke test. |
 | LLM-judge needs a cloud model | Judge is a configurable `LLMClient`; local judge default, cloud optional and recorded in manifest. |
 | Reasoning models spend the whole token budget thinking (F-18) | `extra_body` turns thinking off; `finish_reason: length` gives a clear `LLMTokenLimitError`; call-site limits never lower the configured `max_tokens` (ADR-0009). |
@@ -418,6 +440,12 @@ gets a clear error ("database is in use by `agentmem serve`").
 | `auto` fallback no longer shows snippets when a claim matches, so an item that passed only thanks to snippets regresses | The second pass runs whenever the model says the claims do not answer (not only on a low score). `always` restores passages on every call. The human compares `auto`, `always` and `off` on drift. |
 | `fallback_min_claim_score` (0.6) is not calibrated for `bge-small` | Each result line records `best_claim_score`, so one drift/LoCoMo run gives the data to tune it. The model-reported "not answerable" trigger does not depend on it. |
 | A project name read from a README heading is untrusted text in the prompt | Cleaned, capped at 100 characters, JSON-quoted and placed in the delimited context block, never in the instructions (ADR-0013). |
+| OpenAI request rules were not verified (F-13) | Request shape is a per-model setting that covers both forms. The human or the engineer checks the current docs before the trial (ADR-0017). |
+| Judge spending runs away | Cumulative token ledger and `judge_token_limit`; judging is a separate step; the human also sets a limit in the OpenAI account (ADR-0017). |
+| Too few conversations for firm conclusions (3 development, 7 held out) | t intervals with the cluster count shown; the pilot rule does not depend on significance; LongMemEval adds strength in stage 2 (ADR-0018). |
+| Full LongMemEval `s` is too slow with local extraction | `s` holds about 277 MB of history, so roughly 200,000 or more chunks to extract **per AgentMem configuration**. Stage 2 uses a seeded `--sample`, sized from the pilot's measured ingest time. |
+| An ablation shows no effect because it never had anything to do | `ingests.jsonl` records merged entities and superseded claims. The pilot report shows them next to each ablation. |
+| Local model output varies between runs, so ablations differ by noise | Temperature 0 and a fixed `seed` in `extra_body`; the pilot repeats one full AgentMem run to measure the noise. |
 | Diagnosis's gold-answer matching is a heuristic | Stage `unknown` when the gold answer is long or has no content words; the matching rule is documented and unit-tested (ADR-0014). Diagnosis never changes scores. |
 
 ---
@@ -639,3 +667,212 @@ The fallback applies to synthesized answers (`agentmem query`, `engine.answer`, 
    `port-current` with the other 13 still passing, and the same run with `--source-fallback off`
    written to a separate `--out` gives claims-only accuracy. Optionally LoCoMo `--limit 50` for both
    systems.
+
+---
+
+## 12. Restore a green CI on `main` (F-20, ADR-0015, epic E-13)
+
+PR 193 left `main` with one failing test,
+`tests/test_s023_docs_and_routing_tester.py::test_trust_docs_name_all_four_rejected_implicit_settings[config-docstring]`.
+`mozart/integration` (`a6a6a1e`) already has the correct docstring. ADR-0015 explains how the two
+branches diverged.
+
+### 12.1 The story (one, estimate 1, first and alone)
+
+1. Fetch `origin`, branch from `mozart/integration`, and merge `origin/main` with a merge commit
+   (`git merge --no-ff origin/main`). If integration already contains PR 193's merge, skip the merge.
+2. In the `src/agentmem/config.py` module docstring, keep the trust block from `c8e535a` in full. It
+   must contain all six strings the test checks: `api_key_env`, `non-loopback`, `base_url`,
+   `with or without`, `models.*.extra_body` and `embedding.cache_dir`.
+3. For any other conflict, keep integration's code and tests, and keep `main`'s
+   `actions/upload-artifact` bump in `.github/workflows/ci.yml` (PR 85, present only on `main`).
+4. Do not change the test, `agentmem.example.toml` or any behaviour. No new test is needed.
+5. Done when `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .` and
+   `uv run mypy` pass, and `ci-ok` is green on the PR, with the run URL in the story notes.
+
+The engineer needs permission for `git fetch` and `git merge` in the story worktree.
+
+### 12.2 Sprint steps (human and Scrum Master)
+
+| Step | Who | Done when |
+|---|---|---|
+| Merge the story's PR with "Create a merge commit", not squash | human | `git merge-base origin/main origin/mozart/integration` prints the tip of `origin/main` |
+| Promote `mozart/integration` to `main` before other stories start | human | `ci-ok` green on the promote PR, then on the push run to `main`; URL in the sprint report |
+| Merge `main` back into `mozart/integration` with a merge commit | human | same `merge-base` check |
+| Start the other stories | Scrum Master | they branch from the synced, green integration branch |
+| Recommended: require `ci-ok` on both branches (U-50) | human | branch protection is on |
+
+---
+
+## 13. Research comparison (F-13 gaps, F-21, F-14; ADR-0016..0019; epics E-14..E-16)
+
+New code goes into small modules so stories can run in parallel. `harness.py` keeps the run loop and its
+public names. New subcommands live in `eval/commands.py` (`add_commands(subparsers)`), and `cli.py` only
+calls it. Everything is tested offline with `ScriptedLLM`, `HashingEmbedder` and a mocked `httpx`
+transport. No agent calls OpenAI or sees a key.
+
+### 13.1 Run format, grouping and latency (E-14)
+
+| File | Change |
+|---|---|
+| `eval/types.py` | `BenchItem.group: str \| None = None` (items with the same group have the same inputs) and `category: str \| None = None` (the dataset's own question type). |
+| `eval/datasets/` | LoCoMo: `group = sample_id`, `category` = `multi-hop`, `temporal`, `open-domain`, `single-hop`, `adversarial`. GraphRAG-Bench: `group = "<subset>/<corpus_name>"`, `category = question_type`. LongMemEval: `category = question_type`, no group. Drift: neither. |
+| `eval/harness.py` | Groups by `item.group` and drops `GROUPED_BENCHMARKS`. Consecutive items with one group are ingested once, and different inputs within a group raise `EvalError`. Items without a group still stream one at a time. The latency timer starts immediately before `system.answer` and stops right after it. |
+| `eval/runs.py` (new) | `RunDir`: all reading and writing of a run directory, keeping the private-open and symlink checks of `_open_private`. |
+| `eval/summary.py` (new) | `summarize(run: RunDir) -> dict`: computes `summary.json` from the files only. |
+
+A run directory holds:
+
+| File | Content |
+|---|---|
+| `manifest.json` | Written at the start with `status: "running"`, then `"complete"` or `"incomplete"`. Today's keys, plus `answer_config_hash` (settings without `models.judge` and `eval.judge_token_limit`), `selection`, `held_out`, `questions_hash`, `git_dirty`, `judge` (§13.4). |
+| `results/<bench>.jsonl` | One line per question, written as it is answered. When the run completes, the file is replaced atomically with the same lines in dataset order. |
+| `ingests.jsonl` | One line per ingest: group or item id, seconds, error, graph stats, extraction chunks and failures, model usage. |
+| `summary.json` | Computed; can be rebuilt at any time. |
+
+Result lines keep today's keys and add `index`, `item_hash` (question, gold answer, `as_of` and inputs),
+`group`, `cluster` (ADR-0018), `category`, `attempts`, `usage` (answer calls), `judge_error`,
+`judge_model` and `judge_usage`. A judge failure fills `judge_error` and keeps `prediction`, `token_f1`,
+`exact_match` and `latency_seconds`.
+
+The summary keeps today's keys and adds:
+
+- `by_query_type` and `by_category`: items, answered, judged, unparseable, errors, judge errors,
+  `judge_accuracy` and `token_f1` for each value.
+- `judge_errors`, `unjudged`, `extraction_failure_rate`.
+- `compression_ratio`: (all entities, merged ones included, + all current logical claims of any status)
+  / (canonical entities + active claims), summed over ingests, from one `GraphStats` after the Gardener.
+  Inline supersession is therefore counted. It is `null` for systems without a graph, and is not
+  meaningful under `--overwrite-only`, which keeps no replaced claims.
+- `usage`: per phase and task, calls, failed calls and tokens. `latency_p50_seconds` next to P95.
+
+Systems offer graph stats through an optional `graph_stats()` and usage through an optional `usage()`,
+found with `getattr` like `ingest_stats()`. The `MemorySystem` protocol does not change.
+
+### 13.2 Model client (E-14)
+
+| File | Change |
+|---|---|
+| `config.py` `ModelSettings` | `max_tokens_field`, `send_temperature`, `rate_limit_retries`. The first two join `_ENDPOINT_KEYS`, and `max_completion_tokens` joins `RESERVED_BODY_KEYS`. `model_endpoints` lists the first two. |
+| `llm/openai_compat.py` | Builds the body from those settings; with defaults it is identical to today's. Retries 429 as ADR-0017 §2 says. The error body is read only for a 429, up to 64 KiB, and only to compare its `code` with `insufficient_quota`. The sleep function can be replaced in tests. |
+| `llm/base.py` | `LLMRateLimitError(LLMError)` and `LLMQuotaError(LLMError)`, both with fixed messages. |
+| `llm/usage.py` (new) | `Usage` (calls, failed calls, prompt, completion, reasoning and cached tokens, calls without usage, models reported) with `+` and `-`. The client adds to it under a lock and returns a copy from `usage()`; `ModelRouter.usage()` returns one per task class. The reported model name comes from the server, so it is cleaned and capped at 100 characters. |
+
+Tests (`tests/llm/test_request_settings.py`, `test_rate_limit.py`, `test_usage.py`): the default body is
+unchanged; each setting alone and together; `Retry-After` in seconds, absent, not a number and too large;
+quota error without a retry; no key or reply text in any message; replies without `usage`.
+
+### 13.3 Selecting questions and resuming (E-14)
+
+`eval/selection.py` (new): `select(items, *, groups, sample, seed, limit, split) -> Iterator[BenchItem]`.
+
+| Flag | Meaning |
+|---|---|
+| `--group ID` (repeatable) | Only these groups. An unknown id is a usage error listing the known ones. |
+| `--sample N` with `--seed S` (default: settings `seed`) | N questions by rank of `sha256(seed, item_id)`. It does not depend on file order and works on a stream, keeping N items in memory. |
+| `--split dev\|held-out`, `--held-out` | §13.6. |
+| `--limit N` | Applied last; unchanged when used alone. |
+| `--resume` / `--overwrite` | ADR-0016 §4-5. |
+
+Resume drops a cut-off last line, checks each kept line's `item_hash`, skips groups with no open
+questions and appends. The default `--out` becomes `eval/runs/<bench>-<system>-<UTC time>`.
+
+### 13.4 Judging (E-14)
+
+`eval/judging.py` (new) holds `judge_lines(...)`, used by both `agentmem eval` and `eval-judge`.
+
+- `agentmem eval-judge RUN... [--sample N --seed S] [--rejudge]` grades answers that have no verdict.
+  `--sample` is a total across the given runs. It prints the tokens used and the average per answer, which
+  is the measurement the 50-answer trial needs.
+- The judge identity in the manifest is host, requested model, request settings, a hash of `extra_body`
+  and a hash of the judge prompt. Judging a run that has verdicts from another identity is refused without
+  `--rejudge`, which drops all of its old verdicts first.
+- A judge on another machine needs `judge_token_limit` (ADR-0017 §4). Before each call the ledger total is
+  checked. After each call, one line is appended: time, run, item, model and tokens, with no question or
+  answer text. Without reported usage the charge is prompt characters / 3 + `max_tokens`.
+- At the limit, or on `LLMQuotaError`, judging stops. The run stays `incomplete` with its answers saved,
+  and the command exits 1 with a message saying how to continue.
+- The request still holds only the question, reference answer and system answer. A test checks the body.
+
+### 13.5 Comparing runs (E-14)
+
+`eval/compare.py` (new): `compare(base, others) -> Comparison`, pure functions over `RunDir`.
+`agentmem eval-compare BASE RUN... [--json FILE]` prints Markdown.
+
+- Refusals and warnings follow ADR-0018 §3. A run with unfinished questions has a different question set,
+  so it is refused.
+- For paired differences `d_i` with cluster sums `s_g` and sizes `n_g`: `d = Σd_i / N`,
+  `var = G/(G-1) · Σ(s_g - d·n_g)² / N²`, interval `d ± t(0.975, G-1)·√var`. The t quantile is a short
+  stdlib function, tested against published table values.
+- Tables: overall, by query type, by category and for `tests_update` items. Each row has N, G, both
+  accuracies, the difference, the interval, and wins and losses. Token F1 differences use the same method.
+- Then errors, judge errors and unreadable verdicts per run; the second result that counts system errors
+  as wrong; and costs (ingest seconds, P50 and P95 latency, model calls and tokens per question).
+
+### 13.6 Fair comparison and held-out data (E-15, ADR-0019)
+
+| File | Change |
+|---|---|
+| `eval/baselines/_chunks.py` (new) | `chunk_input(item, ingest_settings) -> list[str]`, taken from `VectorRAG._chunk`; both adapters use it. |
+| `eval/baselines/agentmem_adapter.py` | Adds one observation per chunk, with `metadata["version"] = "<source>@<time>"`. Raises on `synthesis_failed`. Adds `graph_stats()` and `usage()`. Uses `eval.top_k`. |
+| `eval/baselines/vector_rag.py` | `eval.top_k` and `context_max_chars`; adds `usage()`. |
+| `query/fallback.py` | `_newest` returns every document of the newest version: those that share its `metadata["version"]`, or the single document when that is missing. |
+| `query/synthesis.py`, `engine.py`, `models.py` | `passage_max_chars` replaces the fixed 800. With `context_max_chars`, claims are counted first and passages are added in rank order while they fit. `SearchResult.synthesis_failed: bool = False` is set when the model call failed or its reply was unusable, but not when there was no evidence. |
+| `eval/selection.py` | Reads `eval/protocol/splits.toml` and enforces the held-out guard for `locomo` and `longmemeval`. Without that file there is no guard. |
+
+Tests: both adapters produce the same chunks for one session; a fact in the first piece of a long session
+can be cited; an older version stays hidden; neither system exceeds the budget; a failing answer model
+gives an `error` line in both systems; selecting held-out questions without the flag exits 2.
+
+### 13.7 Human check of the judge (E-15)
+
+`eval/human_check.py` (new).
+
+- `agentmem eval-sample RUN... --n N --seed S --out DIR` draws equally from the runs and writes
+  `answers.csv` (sample id, question, reference, answer, empty `human_verdict`) in random order, with
+  `key.json` (run, item, judge verdict) in a separate file. The CSV does not name the system. Cells that a
+  spreadsheet would read as a formula are neutralised.
+- `agentmem eval-agreement DIR` reports agreement and Cohen's kappa, overall and per system, and counts
+  rows left empty.
+
+### 13.8 Protocol and human steps (E-15)
+
+`eval/protocol/` (committed) holds `PROTOCOL.md`, `splits.toml` and `configs/{small,large}.toml`. Configs
+name the key's environment variable, never a key. An engineer drafts them; the human edits and approves.
+`PROTOCOL.md` covers each point F-21 lists, the small-model pass mark, the exact commands and an approval
+line with date and commit.
+
+Proposed content for the human to decide on:
+
+- **Development data:** `drift` and three LoCoMo conversations, `conv-26`, `conv-30` and `conv-41` (the
+  first three in the file, so not chosen by result). Any conversation someone has already tuned on must
+  be added.
+- **Equal settings:** `top_k = 10`, `context_max_chars = 12000`, `passage_max_chars = 1500`,
+  `fallback_max_passages = 10`, temperature 0 and a fixed seed.
+
+| Step | Who | Gate |
+|---|---|---|
+| 1. Approve the protocol | human | before any run whose result counts |
+| 2. Small-model check: `drift` and development LoCoMo with `--no-judge`, for `agentmem` and `vector_rag` | human | extraction failure rate and miss diagnosis are in `summary.json` without a judge |
+| 3. Judge trial: `eval-judge --sample 50` on those answers | human | gives the cost estimate, then the human sets `judge_token_limit` |
+| 4. Grade the check in full and apply the pass mark | human | on a fail, repeat from 2 with the next candidate |
+| 5. Pilot: five configurations with the small model, two with the 27B model, one repeat of full AgentMem | human | answers first, then `eval-judge` |
+| 6. `eval-compare`, `eval-sample`, pilot report | human | go, change or stop |
+
+### 13.9 Stories and order
+
+| # | Story | Epic | After |
+|---|---|---|---|
+| 1 | Run format, groups, latency, summary (§13.1) | E-14 | none |
+| 2 | Client request settings, 429, usage (§13.2) | E-14 | none |
+| 3 | Fallback versions, context budget, `synthesis_failed` (§13.6, `query/`, `engine.py`, `models.py`) | E-15 | none |
+| 4 | Adapters: shared chunks, `top_k`, stats and usage (§13.6, `eval/baselines/`) | E-15 | 2, 3 |
+| 5 | Selection, held-out guard, resume (§13.3, §13.6) | E-14 | 1 |
+| 6 | Judging phase, ledger and limit (§13.4) | E-14 | 2, 5 |
+| 7 | `eval-compare` (§13.5) | E-14 | 1 |
+| 8 | Human check commands (§13.7) | E-15 | 1 |
+| 9 | Protocol draft, configs, docs (§13.8) | E-15 | 4, 6, 7, 8 |
+
+Stories 1, 2 and 3 share only `config.py`, in different classes. Story 1 creates `eval/commands.py` with
+an empty `add_commands`, so 6, 7 and 8 each add one function to it. Stories 2 and 6 need a security
+review. Story 5 updates the real-data CLI tests, which need `--held-out` for LongMemEval.

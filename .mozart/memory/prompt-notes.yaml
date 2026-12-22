@@ -103,8 +103,9 @@
     that run_gardener_once() did.
   source: R-000391
   sprint: sprint-04
-  status: pending
+  status: approved
   created: 2026-12-21T19:11:18.034Z
+  decided: 2026-12-22T02:10:09.881Z
 - id: P-10
   role: tester
   text: Sandbox failures from uv, git or tmp_path under .mozart/runs, and
@@ -114,8 +115,9 @@
     same false failures, which P-8 only partly covers.
   source: R-000391
   sprint: sprint-04
-  status: pending
+  status: approved
   created: 2026-12-21T19:11:18.034Z
+  decided: 2026-12-22T02:10:10.919Z
 - id: P-11
   role: scrum_master
   text: Put exit-code and error-message contracts in acceptance criteria, naming
@@ -126,8 +128,9 @@
     in its environment.
   source: R-000416
   sprint: sprint-05
-  status: pending
+  status: approved
   created: 2026-12-21T20:00:28.853Z
+  decided: 2026-12-22T02:10:12.061Z
 - id: P-12
   role: engineer
   text: Realdata tests need eval/data, which worktrees lack. Write fixture-based
@@ -137,8 +140,9 @@
     approvals.
   source: R-000480
   sprint: sprint-01
-  status: pending
+  status: approved
   created: 2026-12-21T23:59:31.554Z
+  decided: 2026-12-22T02:10:12.947Z
 - id: P-13
   role: scrum_master
   text: For stories that verify against real data files, split fixture-based work
@@ -148,5 +152,47 @@
     worktrees.
   source: R-000480
   sprint: sprint-01
-  status: pending
+  status: approved
   created: 2026-12-21T23:59:31.554Z
+  decided: 2026-12-22T02:10:13.835Z
+- id: P-14
+  role: scrum_master
+  text: Don't give engineers stories that merge main into a branch or need a
+    particular merge method; raise these as human steps. Acceptance criteria
+    must be checkable in the worktree before a PR exists (no CI run URLs).
+  reason: S-025 failed or blocked repeatedly on the .mozart path check and git
+    permissions, and its merge commit was lost.
+  source: R-000549
+  sprint: sprint-05
+  status: pending
+  created: 2026-12-22T14:48:02.146Z
+- id: P-15
+  role: security_engineer
+  text: In worktrees, run .venv/bin/pytest, .venv/bin/ruff and .venv/bin/mypy
+    directly. Don't record sandbox failures of uv, git or sockets as learnings;
+    they are already known.
+  reason: Most of this sprint's six duplicate sandbox learnings came from security
+    reviews.
+  source: R-000549
+  sprint: sprint-05
+  status: pending
+  created: 2026-12-22T14:48:02.146Z
+- id: P-16
+  role: scrum_master
+  text: Number new stories from S-098 up. Lower unused ids can match closed GitHub
+    issues, which cancels the new story on the next pull.
+  reason: S-031 to S-034 were cancelled this way and had to be replaced.
+  source: R-000593
+  sprint: sprint-06
+  status: pending
+  created: 2026-12-22T19:44:23.145Z
+- id: P-17
+  role: engineer
+  text: Never create files with '$' or wildcards in their names, and check git
+    status before committing so no stray file goes in; removing one needs human
+    approval.
+  reason: A committed $PLACEHOLDER file blocked S-030 twice.
+  source: R-000593
+  sprint: sprint-06
+  status: pending
+  created: 2026-12-22T19:44:23.145Z
