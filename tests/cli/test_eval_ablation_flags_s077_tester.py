@@ -207,6 +207,7 @@ def test_single_ablation_flag_keeps_other_toml_flags(offline, tmp_path):
         "disable_gardener": True,
         "overwrite_only": True,
         "tiering_mode": "all-small",
+        "source_fallback": "auto",
     }
 
 
@@ -234,4 +235,5 @@ def test_eval_without_flags_uses_default_ablation_values(offline, tmp_path):
         "disable_gardener": False,
         "overwrite_only": False,
         "tiering_mode": "all-small",
+        "source_fallback": "auto",
     }
