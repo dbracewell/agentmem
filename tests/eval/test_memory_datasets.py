@@ -57,6 +57,31 @@ def test_locomo_loads_every_question_with_the_conversation():
     assert not any(item.tests_update for item in items)
 
 
+def test_longmemeval_items_keep_the_question_type_and_have_no_group():
+    items = list(longmemeval.load(FIXTURES / "longmemeval.json"))
+
+    assert [item.category for item in items] == [
+        "knowledge-update",
+        "temporal-reasoning",
+        "multi-session",
+    ]
+    assert all(item.group is None for item in items)
+
+
+def test_locomo_items_are_grouped_by_conversation_and_keep_the_category():
+    items = list(locomo.load(FIXTURES / "locomo.json"))
+
+    assert [item.category for item in items] == [
+        "single-hop",
+        "temporal",
+        "adversarial",
+        "multi-hop",
+        "open-domain",
+    ]
+    assert {item.group for item in items} == {"conv-1"}
+    assert all(item.inputs == items[0].inputs for item in items)
+
+
 @pytest.mark.parametrize("loader", LOADERS)
 def test_limit(loader):
     path = FIXTURES / f"{loader.__name__.rsplit('.', 1)[1]}.json"
@@ -245,6 +270,7 @@ def test_locomo_multiple_conversations_empty_session_and_limit(tmp_path):
 
     assert [item.item_id for item in items] == ["c1-q0", "c1-q1", "c2-q0"]
     assert items[0].inputs == items[1].inputs
+    assert [item.group for item in items] == ["c1", "c1", "c2"]
     assert [i.source for i in items[0].inputs] == ["c1/session_2"]
     assert [i.source for i in items[2].inputs] == ["c2/session_1"]
     assert items[2].inputs[0].text == "B: Hello from c2."

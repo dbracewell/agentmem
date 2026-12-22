@@ -125,6 +125,7 @@ def _item(path: Path, index: int, record: dict) -> BenchItem:
             question=f"{record['question']} (asked on {asked:%Y-%m-%d})",
             gold_answer=str(record["answer"]),
             query_type=_QUERY_TYPES[kind],
+            category=kind,
             # "_abs" questions have no answer in the history, so no update to get right.
             tests_update=kind == "knowledge-update" and not item_id.endswith("_abs"),
         )

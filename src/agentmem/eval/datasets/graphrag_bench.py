@@ -93,7 +93,7 @@ def load(path: str | Path, limit: int | None = None) -> Iterator[BenchItem]:
         for index, data in enumerate(entries):
             if limit is not None and len(seen) >= limit:
                 return
-            item = _item(questions_path, index, data, corpora)
+            item = _item(questions_path, subset, index, data, corpora)
             if item.item_id in seen:
                 # The published novel file reuses an id for two different questions, so keep
                 # both and make the later one unique by its position in its file.
@@ -133,7 +133,9 @@ def _corpora(path: Path) -> dict[str, BenchInput]:
     return corpora
 
 
-def _item(path: Path, index: int, data: object, corpora: dict[str, BenchInput]) -> BenchItem:
+def _item(
+    path: Path, subset: str, index: int, data: object, corpora: dict[str, BenchInput]
+) -> BenchItem:
     name = _entry_name(index, data, "id")
     try:
         question = _Question.model_validate(data)
@@ -149,6 +151,8 @@ def _item(path: Path, index: int, data: object, corpora: dict[str, BenchInput]) 
         question=question.question,
         gold_answer=question.answer,
         query_type=_QUERY_TYPES[question.question_type],
+        group=f"{subset}/{question.source}",
+        category=question.question_type,
     )
 
 
