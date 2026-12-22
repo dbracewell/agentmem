@@ -11,6 +11,8 @@ from agentmem.eval import harness
 from agentmem.eval.baselines.agentmem_adapter import NO_ANSWER, AgentMemSystem, _pieces
 from agentmem.eval.baselines.base import MemorySystem
 from agentmem.eval.types import BenchInput, BenchItem, Verdict
+from agentmem.ingest.pipeline import ExtractionFailed
+from agentmem.llm.base import LLMError
 from agentmem.llm.fake import ScriptedLLM
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.models import QueryType
@@ -222,8 +224,120 @@ def test_create_system_selects_agentmem(monkeypatch, router, hashing_embedder):
 class FakeJudge:
     model_id = "fake-judge"
 
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
     def judge(self, question, gold_answer, prediction):
         return Verdict.CORRECT
+
+
+class FailsAfterClose(ScriptedLLM):
+    """A model that raises on any call after ``close()`` and counts its closes."""
+
+    def __init__(self):
+        super().__init__(model_id="scripted-x")
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def _next(self, call):
+        if self.closed:
+            raise RuntimeError("client is closed")
+        return super()._next(call)
+
+
+def test_three_items_with_resets_reach_the_model_and_close_the_router_once(hashing_embedder):
+    llm = FailsAfterClose()
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(), hashing_embedder, router)
+    for _ in range(3):
+        created.reset()
+        llm.queue(paris())
+        before = len(llm.calls)
+        created.ingest(INPUTS[:1])
+        assert len(llm.calls) > before
+        llm.queue(reply("Paris"))
+        assert created.answer("Where does Alice live?") == "Paris"
+        assert llm.closed == 0
+    created.close()
+    created.close()
+    assert llm.closed == 1
+
+
+def _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, judge, items):
+    monkeypatch.setitem(harness.BENCHMARKS, "fake", lambda path, limit: iter(items))
+    monkeypatch.setattr(harness, "create_embedder", lambda settings: hashing_embedder)
+    monkeypatch.setattr(harness.ModelRouter, "from_settings", lambda settings: router)
+    monkeypatch.setattr(harness, "create_judge", lambda settings: judge)
+    config = tmp_path / "cfg.toml"
+    config.write_text('[embedding]\nprovider = "hashing"\ndim = 64\n')
+    args = ["eval", "fake", "--system", "agentmem", "--config", str(config)]
+    return main([*args, "--out", str(tmp_path / "out")])
+
+
+def test_eval_closes_system_and_judge_once_also_when_the_run_raises(
+    monkeypatch, tmp_path, hashing_embedder
+):
+    llm = FailsAfterClose()
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    judge = FakeJudge()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("run failed")
+
+    monkeypatch.setattr(harness, "run_benchmark", boom)
+    assert _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, judge, []) == 1
+    assert llm.closed == 1
+    assert judge.closed == 1
+
+
+def test_failed_pieces_are_counted_and_the_rest_ingested(hashing_embedder):
+    llm = ScriptedLLM(model_id="scripted-x")
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(max_observation_chars=30), hashing_embedder, router)
+    llm.queue(LLMError("model down"), berlin(), "A summary.", "A summary.", "A summary.")
+    created.ingest([BenchInput(text="Alice lives in Paris.\nAlice lives in Berlin.", at=OLD)])
+    assert created.ingest_stats() == {"extraction_chunks": 2, "extraction_failed": 1}
+    assert created._engine.stats().claims > 0
+    created.close()
+
+
+def test_an_item_whose_pieces_all_fail_raises_with_the_first_message(hashing_embedder):
+    llm = ScriptedLLM(model_id="scripted-x")
+    router = ModelRouter(small={task: llm for task in TaskClass})
+    created = AgentMemSystem(Settings(), hashing_embedder, router)
+    llm.queue(LLMError("model down"), LLMError("second"))
+    with pytest.raises(ExtractionFailed, match="model down"):
+        created.ingest(INPUTS)
+    assert created.ingest_stats() == {"extraction_chunks": 2, "extraction_failed": 2}
+    created.close()
+
+
+def test_a_run_with_failing_extraction_reports_failures_and_item_errors(
+    monkeypatch, tmp_path, hashing_embedder, router, llm
+):
+    items = [
+        BenchItem(
+            item_id=f"i{n}",
+            inputs=INPUTS[:1],
+            question="Where does Alice live?",
+            gold_answer="Paris",
+            query_type=QueryType.FACTUAL,
+        )
+        for n in (1, 2)
+    ]
+    llm.queue(LLMError("model down"), LLMError("model down"))
+    assert _eval_fake(monkeypatch, tmp_path, hashing_embedder, router, FakeJudge(), items) == 0
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["extraction_failed"] == 2
+    assert summary["extraction_chunks"] == 2
+    assert summary["errors"] == 2
+    lines = (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    assert all("ExtractionFailed" in json.loads(line)["error"] for line in lines)
 
 
 def test_eval_fake_runs_offline_with_the_agentmem_system(

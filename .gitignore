@@ -9,6 +9,8 @@ dist/
 # AgentMem local data
 .agentmem/
 eval/data/
+# also ignore eval/data when it is a symlink to the real files (a trailing slash matches only directories)
+eval/data
 
 # Local secrets and settings (agentmem.example.toml stays tracked)
 .env

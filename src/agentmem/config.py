@@ -154,9 +154,64 @@ class ModelSettings(Section):
     timeout_seconds: PositiveFloat = 60.0
     max_tokens: PositiveInt = 1024
     temperature: NonNegativeFloat = 0.0
+    extra_body: dict[str, Any] = Field(default_factory=dict)
+    """Extra JSON fields sent with every request (for example to turn thinking off)."""
+
+    structured_output: Literal["off", "json_schema"] = "off"
+    """``off`` sends requests as before. ``json_schema`` retries once with ``json_object`` when
+    the server rejects the schema with HTTP 400 or 422."""
+
+    @field_validator("extra_body")
+    @classmethod
+    def _check_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
+        reserved = sorted(set(value) & _RESERVED_BODY_KEYS)
+        if reserved:
+            raise ValueError(f"must not set the reserved keys: {', '.join(reserved)}")
+        try:
+            size = len(json.dumps(value, allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError):
+            raise ValueError("must be JSON-serialisable") from None
+        if size > _MAX_EXTRA_BODY_BYTES:
+            raise ValueError(f"must be at most {_MAX_EXTRA_BODY_BYTES} bytes as JSON")
+        return value
+
+
+_RESERVED_BODY_KEYS = frozenset(
+    {"model", "messages", "max_tokens", "temperature", "response_format", "stream"}
+)
+_MAX_EXTRA_BODY_BYTES = 8 * 1024
+_INHERITING_TABLES = ("gardener", "synthesis", "judge", "frontier")
+_CREDENTIAL_KEYS = ("api_key", "api_key_env")
+
+
+def _inherit(base: Mapping[str, Any], own: Mapping[str, Any]) -> dict[str, Any]:
+    """``own`` over ``base``; credentials are not sent to a different ``base_url``."""
+    if "base_url" in own and own["base_url"] != base.get("base_url"):
+        base = {k: v for k, v in base.items() if k not in _CREDENTIAL_KEYS}
+    return _merge(base, own)
 
 
 class ModelsSettings(Section):
+    @model_validator(mode="before")
+    @classmethod
+    def _inherit_from_extraction(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        extraction = data.get("extraction")
+        if not isinstance(extraction, Mapping):
+            return data
+        merged = dict(data)
+        for name in _INHERITING_TABLES:
+            own = data.get(name)
+            if own is None and name not in data:
+                if name != "frontier":
+                    merged[name] = dict(extraction)
+            elif isinstance(own, Mapping):
+                # frontier names its own model: the small one must not stand in for it.
+                if name != "frontier" or "model" in own:
+                    merged[name] = _inherit(extraction, own)
+        return merged
+
     extraction: ModelSettings = Field(default_factory=ModelSettings)
     gardener: ModelSettings = Field(default_factory=ModelSettings)
     synthesis: ModelSettings = Field(default_factory=ModelSettings)
@@ -344,6 +399,36 @@ def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> 
     for task, model_id in (resolved or {}).items():
         ids[f"task:{task}"] = model_id
     return ids
+
+
+def model_endpoints(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Where each task's model runs, for manifests and the eval banner.
+
+    Only the host (with its port, if any), model, timeout, max_tokens and the *names* of the
+    ``extra_body`` keys: never keys, user info, paths, queries or extra_body values.
+    """
+    tasks: dict[str, ModelSettings] = {
+        name: getattr(settings.models, name) for name in ("extraction", "gardener", "synthesis")
+    }
+    tasks["judge"] = settings.models.judge
+    if settings.models.frontier is not None:
+        tasks["frontier"] = settings.models.frontier
+    result: dict[str, dict[str, Any]] = {}
+    for task, model in tasks.items():
+        url = httpx.URL(model.base_url)
+        host = url.host
+        if ":" in host:
+            host = f"[{host}]"
+        if url.port is not None:
+            host = f"{host}:{url.port}"
+        result[task] = {
+            "host": host,
+            "model": model.model,
+            "timeout_seconds": model.timeout_seconds,
+            "max_tokens": model.max_tokens,
+            "extra_body_keys": sorted(model.extra_body),
+        }
+    return result
 
 
 def build_manifest(

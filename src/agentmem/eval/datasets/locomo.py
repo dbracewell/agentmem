@@ -45,8 +45,8 @@ _HOW_TO_DOWNLOAD = (
     'uv run python -c "from agentmem.eval.datasets import locomo; locomo.download()"'
 )
 
-SHA256: str | None = None
-"""Pinned SHA-256 of the download; unset until a real download has been verified."""
+SHA256: str | None = "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4"
+"""Pinned SHA-256 of the download, computed from the verified local file."""
 
 
 def download(*, base_dir: Path = Path("."), transport: httpx.BaseTransport | None = None) -> Path:

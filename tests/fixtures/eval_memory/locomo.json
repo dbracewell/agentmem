@@ -1,24 +1,34 @@
 [
   {
-    "sample_id": "conv-1",
-    "conversation": {
-      "speaker_a": "Ana",
-      "speaker_b": "Ben",
-      "session_10_date_time": "12:09 am on 13 September, 2023",
-      "session_10": [{"speaker": "Ben", "dia_id": "D10:1", "text": "Bye."}],
-      "session_2_date_time": "1:56 pm on 8 May, 2023",
-      "session_2": [
-        {"speaker": "Ana", "dia_id": "D2:1", "text": "I adopted a dog."},
-        {"speaker": "Ben", "dia_id": "D2:2", "text": "Look!", "blip_caption": "a photo of a beach"}
-      ],
-      "session_11_date_time": "1:00 pm on 1 October, 2023"
-    },
     "qa": [
       {"question": "What did Ana adopt?", "answer": "A dog", "evidence": ["D2:1"], "category": 4},
       {"question": "When did Ana adopt a dog?", "answer": "8 May 2023", "evidence": ["D2:1"], "category": 2},
-      {"question": "What did Ben adopt?", "adversarial_answer": "A dog", "evidence": ["D2:1"], "category": 5},
+      {"question": "What did Ben adopt?", "evidence": ["D2:1"], "category": 5, "adversarial_answer": "A dog"},
       {"question": "Which year was it?", "answer": 2023, "evidence": ["D2:1"], "category": 1},
       {"question": "Would Ana like a park?", "answer": "Likely yes", "evidence": [], "category": 3}
-    ]
+    ],
+    "conversation": {
+      "speaker_a": "Ana",
+      "speaker_b": "Ben",
+      "session_2_date_time": "1:56 pm on 8 May, 2023",
+      "session_2": [
+        {"speaker": "Ana", "dia_id": "D2:1", "text": "I adopted a dog."},
+        {
+          "speaker": "Ben",
+          "img_url": ["https://example.invalid/beach.jpg"],
+          "blip_caption": "a photo of a beach",
+          "query": "beach",
+          "dia_id": "D2:2",
+          "text": "Look!"
+        }
+      ],
+      "session_10_date_time": "12:09 am on 13 September, 2023",
+      "session_10": [{"speaker": "Ben", "dia_id": "D10:1", "text": "Bye."}],
+      "session_11_date_time": "1:00 pm on 1 October, 2023"
+    },
+    "observation": {"session_2_observation": {"Ana": [["Ana has a dog.", "D2:1"]]}},
+    "session_summary": {"session_2_summary": "Ana tells Ben about her new dog."},
+    "event_summary": {"events_session_2": {"Ana": ["Ana adopts a dog."], "date": "8 May, 2023"}},
+    "sample_id": "conv-1"
   }
 ]

@@ -34,8 +34,17 @@ DATA_DIR = Path("eval") / "data"
 CORPUS_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 """A stand-in time: the dataset has none."""
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
-SHA256: dict[str, str] = {}
-"""Pinned SHA-256 per file name (e.g. ``Corpus/medical.json``); empty until verified."""
+SHA256: dict[str, str] = {
+    "Corpus/medical.json": "12eff34c994dcf101f83968c832bce15dab3c19176da855706f8c9b5cc208758",
+    "Corpus/novel.json": "0e79a0dae5a420e8ee0ecffb04f7ddf8d441a4d868fbbe5a011baa2196b9702f",
+    "Questions/medical_questions.json": (
+        "9af76a619e24d84f5509ba10274fbba465e901140a34c4429821f68686f0277b"
+    ),
+    "Questions/novel_questions.json": (
+        "90214823709fc5ff5858e1688c4efd56d64995ebbbcc70f6ab9e8953cc7dc43f"
+    ),
+}
+"""Pinned SHA-256 per file name (e.g. ``Corpus/medical.json``), from the verified local files."""
 _MAX_REDIRECTS = 5
 _NETWORK_HINT = "check the network connection and try again, or download the file by hand"
 
@@ -86,7 +95,11 @@ def load(path: str | Path, limit: int | None = None) -> Iterator[BenchItem]:
                 return
             item = _item(questions_path, index, data, corpora)
             if item.item_id in seen:
-                raise DatasetError(questions_path, "duplicate id", entry=item.item_id)
+                # The published novel file reuses an id for two different questions, so keep
+                # both and make the later one unique by its position in its file.
+                item = item.model_copy(update={"item_id": f"{item.item_id}#{subset}-{index}"})
+                if item.item_id in seen:
+                    raise DatasetError(questions_path, "duplicate id", entry=item.item_id)
             seen.add(item.item_id)
             yield item
 

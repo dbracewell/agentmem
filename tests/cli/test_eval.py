@@ -82,4 +82,54 @@ def test_vector_rag_runs_offline(offline, tmp_path, config, capsys):
     assert summary["system"] == "vector_rag"
     assert summary["errors"] == 0
     assert (out / "manifest.json").is_file()
-    assert "2 item(s)" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "2 item(s)" in captured.out
+    assert "extraction_failed" not in captured.out
+
+
+def test_endpoint_lines_go_to_stderr_before_the_run(offline, tmp_path, capsys):
+    path = tmp_path / "cfg.toml"
+    path.write_text(
+        '[embedding]\nprovider = "hashing"\ndim = 64\n'
+        "[models.extraction]\n"
+        'base_url = "http://localhost:9000/v1/x?key=abc"\n'
+        'model = "m1"\ntimeout_seconds = 120\nmax_tokens = 4096\n'
+        "[models.extraction.extra_body]\nthinking = false\n"
+    )
+    out = tmp_path / "out"
+    code = main(
+        ["eval", "longmemeval", "--config", str(path), "--data", str(FIXTURE), "--limit", "1"]
+        + ["--out", str(out)]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    lines = [line for line in captured.err.splitlines() if line.startswith("agentmem: model ")]
+    assert [line.split()[2] for line in lines] == [
+        "extraction:",
+        "gardener:",
+        "synthesis:",
+        "judge:",
+    ]
+    assert (
+        "localhost:9000 model=m1 timeout=120.0s max_tokens=4096 extra_body_keys=thinking"
+        in (lines[0])
+    )
+    for secret in ("abc", "/v1/x"):
+        assert secret not in captured.err
+        assert secret not in (out / "manifest.json").read_text()
+
+
+def test_final_line_shows_extraction_failed_only_when_positive(
+    offline, tmp_path, config, monkeypatch, capsys
+):
+    real = harness.run_benchmark
+
+    def run(*args, **kwargs):
+        result = real(*args, **kwargs)
+        result.summary["extraction_failed"] = 3
+        return result
+
+    monkeypatch.setattr(harness, "run_benchmark", run)
+    args = ["eval", "longmemeval", "--config", str(config), "--data", str(FIXTURE)]
+    assert main([*args, "--limit", "1", "--out", str(tmp_path / "o")]) == 0
+    assert "extraction_failed 3" in capsys.readouterr().out

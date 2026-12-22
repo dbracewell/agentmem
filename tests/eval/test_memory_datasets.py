@@ -327,3 +327,37 @@ def test_https_to_https_redirect_succeeds(tmp_path):
     assert all(url.startswith("https://") for url in seen)
     assert path == tmp_path / longmemeval.DEFAULT_PATH
     assert path.read_text(encoding="utf-8") == "[]"
+
+
+def test_longmemeval_unknown_question_type_is_named(tmp_path):
+    record = json.loads((FIXTURES / "longmemeval.json").read_text(encoding="utf-8"))[1]
+    record["question_type"] = "brand-new-type"
+    path = tmp_path / "lme.json"
+    path.write_text(json.dumps([record]), encoding="utf-8")
+
+    with pytest.raises(DatasetError, match="brand-new-type"):
+        list(longmemeval.load(path))
+
+
+def test_longmemeval_stops_reading_after_the_limit(tmp_path):
+    record = json.loads((FIXTURES / "longmemeval.json").read_text(encoding="utf-8"))[1]
+    path = tmp_path / "lme.json"
+    # Everything after the first element is invalid, so reading past it would fail.
+    path.write_text(json.dumps([record])[:-1] + ", {oops", encoding="utf-8")
+
+    assert len(list(longmemeval.load(path, limit=1))) == 1
+
+
+def test_longmemeval_unknown_question_type_is_not_rewrapped_or_truncated(tmp_path):
+    record = json.loads((FIXTURES / "longmemeval.json").read_text(encoding="utf-8"))[1]
+    record["question_type"] = "brand-new-type"
+    folder = tmp_path / ("deep" * 40)
+    folder.mkdir()
+    path = folder / "lme.json"
+    path.write_text(json.dumps([record]), encoding="utf-8")
+
+    with pytest.raises(DatasetError) as caught:
+        list(longmemeval.load(path))
+
+    assert "brand-new-type" in str(caught.value)
+    assert "malformed" not in str(caught.value)

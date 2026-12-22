@@ -15,6 +15,7 @@ from agentmem.config import Settings
 from agentmem.embed.base import Embedder
 from agentmem.engine import MemoryEngine
 from agentmem.eval.types import BenchInput
+from agentmem.ingest.pipeline import ExtractionFailed
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.query.synthesis import AnswerSynthesizer, Synthesis
 
@@ -38,6 +39,9 @@ class AgentMemSystem:
         self._router = router
         self._top_k = top_k
         self._engine: MemoryEngine | None = None
+        self._router_closed = False
+        self._chunks = 0
+        self._failed = 0
 
     def reset(self) -> None:
         if self._engine is not None:
@@ -47,17 +51,38 @@ class AgentMemSystem:
         )
 
     def close(self) -> None:
-        if self._engine is not None:
-            self._engine.close()
-            self._engine = None
+        """Close the last engine, then the router once. The router is shared by every engine."""
+        engine, self._engine = self._engine, None
+        try:
+            if engine is not None:
+                engine.close()
+        finally:
+            if not self._router_closed:
+                self._router_closed = True
+                self._router.close()
 
     def ingest(self, items: Sequence[BenchInput]) -> None:
         engine = self._open()
         limit = self._settings.max_observation_chars
+        attempted = 0
+        failures: list[ExtractionFailed] = []
         for item in items:
             for piece in _pieces(item.text, limit):
-                engine.add_observation(piece, source=_source(item.source), observed_at=item.at)
+                attempted += 1
+                self._chunks += 1
+                try:
+                    engine.add_observation(piece, source=_source(item.source), observed_at=item.at)
+                except ExtractionFailed as error:
+                    self._failed += 1
+                    failures.append(error)
+                    logger.debug("extraction failed for one piece", exc_info=True)
+        if attempted and len(failures) == attempted:
+            raise ExtractionFailed(str(failures[0]))
         engine.run_gardener_once()
+
+    def ingest_stats(self) -> dict[str, int]:
+        """Pieces handed to extraction and pieces whose extraction failed, over all ingests."""
+        return {"extraction_chunks": self._chunks, "extraction_failed": self._failed}
 
     def answer(self, question: str, as_of: datetime | None = None) -> str:
         synthesis = self.answer_with_citations(question, as_of)

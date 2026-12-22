@@ -17,7 +17,7 @@ from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Protocol
 
-from agentmem.config import Settings, manifest_dict
+from agentmem.config import Settings, manifest_dict, model_endpoints
 from agentmem.embed.factory import create_embedder
 from agentmem.eval import metrics
 from agentmem.eval.baselines.agentmem_adapter import AgentMemSystem
@@ -179,6 +179,9 @@ def run_benchmark(
         "ingests": ingest.ingests,
         "ingest_seconds": ingest.seconds,
     }
+    stats_method = getattr(system, "ingest_stats", None)
+    if callable(stats_method):
+        summary.update(stats_method())
     manifest = {
         "benchmark": benchmark,
         "system": summary["system"],
@@ -186,6 +189,7 @@ def run_benchmark(
         "started_at": started.isoformat(),
         "seconds": seconds,
         **manifest_dict(settings, {"judge": judge.model_id}),
+        "model_endpoints": model_endpoints(settings),
     }
     _write_json(out / "summary.json", summary)
     _write_json(out / "manifest.json", manifest)

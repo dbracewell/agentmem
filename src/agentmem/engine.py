@@ -101,8 +101,10 @@ class MemoryEngine:
         clock: Clock,
         router: ModelRouter | None = None,
         synthesis_llm: LLMClient | None = None,
+        own_router: bool = False,
     ) -> None:
         self.settings = settings
+        self._own_router = own_router
         self._query_router = QueryRouter()  # rules only: no model call to classify a query
         self._synthesizer = AnswerSynthesizer(synthesis_llm) if synthesis_llm is not None else None
         self._store = store
@@ -140,8 +142,12 @@ class MemoryEngine:
         embedder: Embedder | None = None,
         router: ModelRouter | None = None,
         synthesis_llm: LLMClient | None = None,
+        own_router: bool = False,
     ) -> Self:
         """Open (and create or upgrade) the database at ``settings.db_path``.
+
+        ``close`` closes the ``router`` only with ``own_router=True`` (ADR-0011): whoever creates
+        a router closes it. The embedder is closed only when the engine created it.
 
         ``synthesis_llm`` is the synthesis-tier model; only with it does ``search`` return an
         ``answer``.
@@ -158,7 +164,13 @@ class MemoryEngine:
             embed_dim=embedder.dim,
         )
         engine = cls(
-            settings, store, embedder, clock=clock, router=router, synthesis_llm=synthesis_llm
+            settings,
+            store,
+            embedder,
+            clock=clock,
+            router=router,
+            synthesis_llm=synthesis_llm,
+            own_router=own_router,
         )
         try:
             store.insert_run_manifest(
@@ -170,8 +182,7 @@ class MemoryEngine:
             )
         except Exception:
             try:
-                if router is not None:
-                    router.close()
+                engine._close_owned()
             except Exception:
                 logger.exception("closing the model router failed")
             finally:
@@ -610,10 +621,18 @@ class MemoryEngine:
     def stats(self) -> GraphStats:
         return self._store.graph_stats()
 
+    def _close_owned(self) -> None:
+        """Close the router if this engine owns it, and the embedder if it created it."""
+        try:
+            if self._own_router and self._router is not None:
+                self._router.close()
+        finally:
+            if isinstance(self._embedder, _LazyEmbedder):
+                self._embedder.close()
+
     def close(self) -> None:
         try:
-            if self._router is not None:
-                self._router.close()
+            self._close_owned()
         finally:
             self._store.close()
 
@@ -639,6 +658,13 @@ class _LazyEmbedder:
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         return self.load().embed(texts)
+
+    def close(self) -> None:
+        """Close the embedder this object created, if it was loaded and can be closed."""
+        loaded, self._loaded = self._loaded, None
+        close = getattr(loaded, "close", None)
+        if close is not None:
+            close()
 
 
 def _absolute(path: str | os.PathLike[str]) -> str:

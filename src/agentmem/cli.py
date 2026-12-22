@@ -22,6 +22,7 @@ from agentmem.config import (
     TieringMode,
     expand_user,
     load_settings,
+    model_endpoints,
 )
 from agentmem.embed.base import EmbedderError
 from agentmem.engine import MemoryEngine
@@ -301,6 +302,16 @@ def _eval(args: argparse.Namespace) -> int:
         )
     data = Path(args.data) if args.data else None
     out = Path(args.out) if args.out else harness.DEFAULT_OUT / args.benchmark
+    system: object | None = None
+    judge: object | None = None
+    for task, endpoint in model_endpoints(settings).items():
+        keys = ",".join(endpoint["extra_body_keys"]) or "-"
+        print(
+            f"agentmem: model {task}: {_printable(endpoint['host'])} "
+            f"model={_printable(endpoint['model'])} timeout={endpoint['timeout_seconds']}s "
+            f"max_tokens={endpoint['max_tokens']} extra_body_keys={_printable(keys)}",
+            file=sys.stderr,
+        )
     try:
         items = harness.load_items(args.benchmark, data, args.limit)
         system = harness.create_system(settings)
@@ -315,12 +326,32 @@ def _eval(args: argparse.Namespace) -> int:
     except (harness.EvalError, LLMError) as error:
         _error(str(error))
         return 1
+    finally:
+        _close_quietly(system)
+        _close_quietly(judge)
     summary = result.summary
+    extraction_failed = summary.get("extraction_failed", 0)
+    failed_note = (
+        f", extraction_failed {extraction_failed}"
+        if isinstance(extraction_failed, int) and extraction_failed > 0
+        else ""
+    )
     print(
-        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed; "
+        f"{args.benchmark}: {summary['items']} item(s), {summary['errors']} failed{failed_note}; "
         f"judge accuracy {summary['judge_accuracy']}; results in {_printable(out)}"
     )
     return 0
+
+
+def _close_quietly(resource: object | None) -> None:
+    """Call ``close()`` if the object has one; a failure to close is logged, not raised."""
+    close = getattr(resource, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:
+        logger.exception("closing %s failed", type(resource).__name__)
 
 
 def _garden(args: argparse.Namespace) -> int:
@@ -446,7 +477,7 @@ def _open_engine(settings: Settings) -> MemoryEngine:
         raise _UsageError(str(error)) from None
     try:
         synthesis = router.client(TaskClass.SYNTHESIS) if router is not None else None
-        return MemoryEngine.open(settings, router=router, synthesis_llm=synthesis)
+        return MemoryEngine.open(settings, router=router, synthesis_llm=synthesis, own_router=True)
     except BaseException:
         if router is not None:
             router.close()

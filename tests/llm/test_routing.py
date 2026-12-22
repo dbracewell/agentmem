@@ -322,7 +322,8 @@ def test_build_router_uses_the_configured_endpoint_and_model(monkeypatch):
     router = routing.build_router(settings)
     assert router is not None
     assert router.client(TaskClass.EXTRACTION).model_id == "m-x"
-    assert [m.base_url for m in built if m.model == "m-x"] == ["http://localhost:9/v1"]
+    # Gardener and synthesis inherit the extraction endpoint (ADR-0010).
+    assert {m.base_url for m in built if m.model == "m-x"} == {"http://localhost:9/v1"}
 
 
 def test_build_router_is_none_without_a_configured_model():
