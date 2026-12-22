@@ -4,6 +4,7 @@ import pytest
 
 from agentmem.config import Settings
 from agentmem.engine import MemoryEngine
+from agentmem.llm.base import LLMError, LLMTokenLimitError
 from agentmem.llm.fake import ScriptedLLM
 from agentmem.llm.routing import ModelRouter, TaskClass
 from agentmem.query.synthesis import AnswerSynthesizer
@@ -193,6 +194,96 @@ def test_auto_keeps_first_answer_when_no_passages_exist(hashing_embedder, monkey
     assert len(llm.calls) == 1
     assert result.answer == "unsure"
     assert result.source_fallback is False
+
+
+@pytest.mark.parametrize(
+    ("mode", "replies", "failed"),
+    [
+        ("off", ["not json"], True),
+        ("off", [{"claim_ids": []}], True),
+        ("off", [reply()], False),
+        ("always", ["not json"], True),
+        ("auto", ["not json"], True),
+        ("auto", [reply(answerable=False), "not json"], True),
+        ("auto", [reply(answerable=False), reply()], False),
+    ],
+)
+def test_synthesis_failed_marks_a_failed_or_unusable_call(hashing_embedder, mode, replies, failed):
+    llm = ScriptedLLM(*replies)
+    with open_engine(hashing_embedder, mode, llm) as engine:
+        result = engine.answer(MATCHING)
+    assert result.synthesis_failed is failed
+
+
+def test_synthesis_did_not_fail_without_evidence(hashing_embedder):
+    llm = ScriptedLLM()
+    with MemoryEngine.open(
+        Settings(db_path=":memory:"), embedder=hashing_embedder, synthesis_llm=llm
+    ) as engine:
+        result = engine.answer("anything")
+    assert llm.calls == []
+    assert result.synthesis_failed is False
+
+
+def test_a_fact_in_the_first_piece_of_a_long_input_can_be_cited(hashing_embedder):
+    llm = ScriptedLLM()
+    with MemoryEngine.open(
+        Settings(db_path=":memory:"), embedder=hashing_embedder, synthesis_llm=llm
+    ) as engine:
+        for text in ("DEFAULT_PORT = 9200", "Unrelated closing remarks."):
+            engine.add_observation(text, source="chat/1", metadata={"version": "chat/1@t1"})
+        vector = [float(x) for x in hashing_embedder.embed(["DEFAULT_PORT"])[0]]
+        shown = engine._fallback.passages("DEFAULT_PORT", vector, [])
+        first = next(p for p in shown if "9200" in p.text)
+        llm.queue(reply("9200", passage_ids=[first.chunk_id]))
+        result = engine.answer("DEFAULT_PORT")
+    assert [p.text for p in result.cited_passages] == ["DEFAULT_PORT = 9200"]
+
+
+@pytest.mark.parametrize(("limit", "calls"), [(None, 2), (150, 1)])
+def test_auto_skips_the_second_call_when_no_passage_fits_the_budget(hashing_embedder, limit, calls):
+    llm = ScriptedLLM(reply("unsure", answerable=False), reply("Paris"))
+    with open_engine(hashing_embedder, "auto", llm) as engine:
+        engine.settings.query.context_max_chars = limit
+        result = engine.answer(MATCHING)
+    assert len(llm.calls) == calls
+    assert result.source_fallback is (calls == 2)
+    assert result.synthesis_failed is False
+
+
+def test_passage_max_chars_is_forwarded_from_settings(hashing_embedder):
+    llm = ScriptedLLM(reply("ok"))
+    settings = Settings(
+        db_path=":memory:",
+        ablation={"source_fallback": "always"},
+        query={"passage_max_chars": 200},
+    )
+    with MemoryEngine.open(settings, embedder=hashing_embedder, synthesis_llm=llm) as engine:
+        engine.add_observation("z" * 1000, source="notes/long.txt")
+        engine.answer("zzz")
+    assert len(llm.calls) == 1
+    assert llm.prompts[0].count("z" * 200) == 1
+    assert "z" * 201 not in llm.prompts[0]
+
+
+@pytest.mark.parametrize("mode", ["off", "always", "auto"])
+def test_context_max_chars_nothing_fits_is_not_a_failure(hashing_embedder, mode):
+    llm = ScriptedLLM()
+    with open_engine(hashing_embedder, mode, llm) as engine:
+        engine.settings.query.context_max_chars = 10
+        result = engine.answer(MATCHING)
+    assert llm.calls == []
+    assert result.answer is None
+    assert result.synthesis_failed is False
+
+
+@pytest.mark.parametrize("error", [LLMError("boom"), LLMTokenLimitError("cut")])
+def test_synthesis_failed_on_llm_errors(hashing_embedder, error):
+    llm = ScriptedLLM(error)
+    with open_engine(hashing_embedder, "off", llm) as engine:
+        result = engine.answer(MATCHING)
+    assert result.answer is None
+    assert result.synthesis_failed is True
 
 
 def test_auto_respects_as_of_for_source_passages(hashing_embedder):
