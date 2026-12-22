@@ -136,3 +136,12 @@ def test_real_data_returns_path_when_present(
     target.parent.mkdir(parents=True)
     target.write_text("[]", encoding="utf-8")
     assert real_data("sub/here.json") == target
+
+
+def test_oversized_integer_is_a_dataset_error_with_path_and_offset(tmp_path: Path) -> None:
+    path = write(tmp_path, "[1, " + "9" * 5000 + "]")
+    with pytest.raises(DatasetError) as caught:
+        read(path, block=1 << 20)
+    assert str(path) in str(caught.value)
+    assert "offset 4" in str(caught.value)
+    assert not isinstance(caught.value.__cause__, DatasetError)

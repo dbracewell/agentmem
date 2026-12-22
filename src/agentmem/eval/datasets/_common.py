@@ -164,6 +164,8 @@ def iter_json_array(
                         grow *= 2
                         continue
                     raise fail(f"invalid JSON ({error.msg})", base + error.pos) from error
+                except ValueError as error:  # e.g. an integer over the digit limit
+                    raise fail(f"invalid JSON value ({describe(error)})", base + start) from error
                 except RecursionError as error:
                     raise fail("JSON nested too deeply", base + start) from error
                 tail = buffer[end:]

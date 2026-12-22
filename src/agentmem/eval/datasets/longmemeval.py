@@ -66,13 +66,19 @@ def download(
     if variant not in _FILES:
         raise ValueError(f"unknown variant {variant!r}; choose one of {', '.join(_FILES)}")
     name = _FILES[variant]
+    try:
+        pin = SHA256[variant]
+    except KeyError:
+        raise DatasetError(
+            f"no SHA-256 pin for variant {variant!r}; refusing to download"
+        ) from None
     return download_file(
         _BASE_URL + name,
         Path("longmemeval") / name,
         base_dir=base_dir,
         max_bytes=_MAX_BYTES,
         transport=transport,
-        sha256=SHA256.get(variant),
+        sha256=pin,
     )
 
 

@@ -207,3 +207,250 @@ def test_structured_output_setting(tmp_path):
     assert load(tmp_path, text).models.extraction.structured_output == "json_schema"
     with pytest.raises(ConfigError):
         load(tmp_path, BASE + 'structured_output = "xml"\n')
+
+
+@pytest.mark.parametrize("key", ["Model", "MODEL", " model", "Stream\t", " MAX_TOKENS "])
+def test_reserved_extra_body_keys_are_compared_normalised(key):
+    overrides = {"models": {"extraction": {"extra_body": {key: 1}}}}
+    with pytest.raises(ConfigError, match="reserved"):
+        load_settings(overrides=overrides, env={})
+
+
+def test_cli_exits_2_for_a_reserved_key(tmp_path):
+    from agentmem.cli import main
+
+    path = tmp_path / "agentmem.toml"
+    path.write_text(BASE + "extra_body = { MODEL = 1 }\n")
+    assert main(["--config", str(path), "query", "x"]) == 2
+
+
+def _nested(depth):
+    value = {"leaf": 1}
+    for _ in range(depth):
+        value = {"k": value}
+    return value
+
+
+def test_extra_body_depth_limit():
+    ok = {"models": {"extraction": {"extra_body": _nested(28)}}}
+    load_settings(overrides=ok, env={})
+    for depth in (40, 1100):
+        deep = {"models": {"extraction": {"extra_body": _nested(depth)}}}
+        with pytest.raises(ConfigError):
+            load_settings(overrides=deep, env={})
+
+
+def test_merging_two_deep_tables_never_raises_recursion_error():
+    deep = {"models": {"extraction": {"extra_body": _nested(1100)}}}
+    env = {"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps(_nested(150))}
+    with pytest.raises(ConfigError):
+        load_settings(overrides=deep, env=env)
+
+
+def test_nested_extra_body_is_not_shared_with_extraction(tmp_path):
+    models = load(tmp_path, BASE + "extra_body = { n = { x = 1 } }\n").models
+    models.gardener.extra_body["n"]["x"] = 99
+    assert models.extraction.extra_body == {"n": {"x": 1}}
+    assert models.judge.extra_body == {"n": {"x": 1}}
+
+
+def test_extra_body_is_not_inherited_across_endpoints(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { a = 1 }\n"
+        + '[models.judge]\nbase_url = "http://localhost:9999/v1"\n'
+        + '[models.synthesis]\nbase_url = "http://localhost:9000/v1"\nextra_body = { b = 2 }\n'
+    )
+    models = load(tmp_path, text).models
+    assert models.judge.extra_body == {}
+    assert models.synthesis.extra_body == {"a": 1, "b": 2}
+    assert models.gardener.extra_body == {"a": 1}
+
+
+def test_implicit_file_may_not_set_extra_body(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "agentmem.toml"
+    file.write_text("[models.judge]\nextra_body = { a = 1 }\n")
+    with pytest.raises(ConfigError, match="extra_body"):
+        load_settings(env={})
+    # Named explicitly, from env, or from overrides, it still loads.
+    assert load_settings(file, env={}).models.judge.extra_body == {"a": 1}
+    file.write_text("")
+    env = {"AGENTMEM_MODELS__JUDGE__EXTRA_BODY": '{"a": 1}'}
+    assert load_settings(env=env).models.judge.extra_body == {"a": 1}
+    overrides = {"models": {"judge": {"extra_body": {"a": 1}}}}
+    assert load_settings(overrides=overrides, env={}).models.judge.extra_body == {"a": 1}
+
+
+def test_example_file_loads_implicitly(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    example = Path(__file__).parent.parent / "agentmem.example.toml"
+    (tmp_path / "agentmem.toml").write_text(example.read_text())
+    monkeypatch.chdir(tmp_path)
+    load_settings(env={})
+
+
+@pytest.mark.parametrize("key", ["Model", "MODEL", " model"])
+def test_reserved_extra_body_error_names_the_key_and_exits_2(tmp_path, capsys, key):
+    from agentmem.cli import main
+
+    with pytest.raises(ConfigError) as caught:
+        load_settings(overrides={"models": {"extraction": {"extra_body": {key: 1}}}}, env={})
+    assert key.strip() in str(caught.value)
+
+    path = tmp_path / "named.toml"
+    path.write_text(BASE + f'extra_body = {{ "{key}" = 1 }}\n')
+    assert main(["--config", str(path), "query", "x"]) == 2
+    assert key.strip() in capsys.readouterr().err
+
+
+def _nested_list(depth):
+    value = 1
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_deeply_nested_extra_body_in_toml_inline_table_raises_config_error(tmp_path):
+    toml_dict = tmp_path / "deep_dict.toml"
+    toml_dict.write_text("[models.extraction]\nextra_body = " + "{ k = " * 400 + "1" + " }" * 400)
+    with pytest.raises(ConfigError):
+        load_settings(toml_dict, env={})
+
+
+def test_deeply_nested_extra_body_dict_in_env_raises_config_error():
+    env_dict = '{"a": ' + '{"k": ' * 500 + "1" + "}" * 500 + "}"
+    with pytest.raises(ConfigError):
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": env_dict})
+
+
+def test_deeply_nested_extra_body_list_in_toml_raises_config_error(tmp_path):
+    toml_list = tmp_path / "deep_list.toml"
+    toml_list.write_text(
+        "[models.extraction]\nextra_body = { a = " + "[" * 500 + "1" + "]" * 500 + " }"
+    )
+    with pytest.raises(ConfigError):
+        load_settings(toml_list, env={})
+
+
+def test_deeply_nested_extra_body_list_in_env_raises_config_error():
+    env_list = '{"a": ' + "[" * 500 + "1" + "]" * 500 + "}"
+    with pytest.raises(ConfigError):
+        load_settings(env={"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": env_list})
+
+
+def test_deeply_nested_extra_body_list_in_overrides_raises_config_error():
+    with pytest.raises(ConfigError):
+        load_settings(
+            overrides={"models": {"extraction": {"extra_body": {"a": _nested_list(500)}}}},
+            env={},
+        )
+
+
+def test_nested_extra_body_not_shared_when_inheriting_table_merges_own_key(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { n = { x = 1 }, items = [1, 2] }\n"
+        + "[models.gardener]\nextra_body = { own = true }\n"
+    )
+    models = load(tmp_path, text).models
+    models.gardener.extra_body["n"]["x"] = 42
+    models.gardener.extra_body["items"].append(3)
+    assert models.extraction.extra_body == {"n": {"x": 1}, "items": [1, 2]}
+    assert models.judge.extra_body == {"n": {"x": 1}, "items": [1, 2]}
+
+
+def test_extra_body_different_endpoint_with_own_key_and_unset_base_url(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { a = 1, nested = { x = 1, y = 2 } }\n"
+        + '[models.judge]\nbase_url = "http://localhost:9999/v1"\nextra_body = { b = 2 }\n'
+        + "[models.gardener]\nextra_body = { c = 3, nested = { y = 9 } }\n"
+    )
+    models = load(tmp_path, text).models
+    assert models.judge.extra_body == {"b": 2}
+    assert models.gardener.extra_body == {"a": 1, "c": 3, "nested": {"x": 1, "y": 9}}
+
+
+@pytest.mark.parametrize(
+    "section,extra_lines",
+    [
+        ("extraction", "extra_body = { a = 1 }\n"),
+        ("gardener", "extra_body = {}\n"),
+        ("synthesis", "extra_body = { a = 1 }\n"),
+        ("judge", "extra_body = { a = 1 }\n"),
+        ("frontier", 'model = "big"\nextra_body = { a = 1 }\n'),
+    ],
+)
+def test_implicit_file_extra_body_exits_2_for_any_model_table(
+    tmp_path, monkeypatch, capsys, section, extra_lines
+):
+    from agentmem.cli import main
+    from agentmem.config import SettingsValidationError
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "agentmem.toml"
+    file.write_text(f"[models.{section}]\n{extra_lines}")
+
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(env={})
+
+    assert main(["query", "x"]) == 2
+    assert f"models.{section}.extra_body is set" in capsys.readouterr().err
+
+    # Higher layers do not bypass the untrusted implicit-file rejection.
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(env={f"AGENTMEM_MODELS__{section.upper()}__EXTRA_BODY": '{"b": 2}'})
+    with pytest.raises(SettingsValidationError, match=rf"models\.{section}\.extra_body is set"):
+        load_settings(overrides={"models": {section: {"extra_body": {"b": 2}}}}, env={})
+
+
+def test_explicit_config_cli_does_not_reject_extra_body_as_usage_error(tmp_path, monkeypatch):
+    from agentmem.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    file = tmp_path / "agentmem.toml"
+    file.write_text(
+        f'db_path = "{(tmp_path / "m.duckdb").as_posix()}"\n'
+        '[embedding]\nprovider = "hashing"\n'
+        "[models.judge]\nextra_body = { a = 1 }\n"
+    )
+    assert main(["--config", str(file), "query", "x"]) == 0
+
+
+def test_extra_body_depth_boundary_and_direct_merge(tmp_path):
+    from agentmem.config import _merge
+
+    load_settings(overrides={"models": {"extraction": {"extra_body": _nested(31)}}}, env={})
+    with pytest.raises(ConfigError):
+        load_settings(overrides={"models": {"extraction": {"extra_body": _nested(32)}}}, env={})
+
+    # File + env bypasses _drop_none so _merge / _check_inherited_depth handle both tables.
+    path = tmp_path / "deep.toml"
+    path.write_text("[models.extraction.extra_body." + ".".join(["k"] * 40) + "]\nleaf = 1\n")
+    env = {"AGENTMEM_MODELS__EXTRACTION__EXTRA_BODY": json.dumps(_nested(40))}
+    with pytest.raises(ConfigError):
+        load_settings(path, env=env)
+
+    deep = _nested(100)
+    with pytest.raises(ConfigError):
+        _merge(deep, deep)
+
+    cyclic: dict = {}
+    cyclic["k"] = cyclic
+    with pytest.raises(ConfigError):
+        load_settings(overrides={"models": {"extraction": {"extra_body": cyclic}}}, env={})
+
+
+def test_nested_extra_body_is_not_shared_with_frontier(tmp_path):
+    text = (
+        BASE
+        + "extra_body = { n = { x = 1 }, items = [1, 2] }\n"
+        + '[models.frontier]\nmodel = "big"\n'
+    )
+    models = load(tmp_path, text).models
+    assert models.frontier is not None
+    models.frontier.extra_body["n"]["x"] = 77
+    models.frontier.extra_body["items"].append(9)
+    assert models.extraction.extra_body == {"n": {"x": 1}, "items": [1, 2]}

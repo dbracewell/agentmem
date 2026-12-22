@@ -9,8 +9,6 @@ import pytest
 from agentmem.eval.datasets import graphrag_bench, longmemeval
 from agentmem.eval.datasets._common import DatasetError
 
-KEEP_PINS = True  # see tests/eval/conftest.py
-
 _BODY = b'[{"tester": true}]'
 _GOOD = hashlib.sha256(_BODY).hexdigest()
 

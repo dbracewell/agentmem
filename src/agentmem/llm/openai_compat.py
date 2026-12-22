@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, Self
 
 import httpx
 
-from agentmem.config import ModelSettings
+from agentmem.config import RESERVED_BODY_KEYS, ModelSettings
 from agentmem.llm.base import LLMError, LLMReplyError, LLMTokenLimitError, extract_json_object
 from agentmem.netutil import is_loopback_host
 
@@ -52,9 +52,13 @@ class OpenAICompatibleClient:
         self._max_tokens = settings.max_tokens
         self._temperature = settings.temperature
         self._retry_json_object = settings.structured_output == "json_schema"
-        self._extra_body = copy.deepcopy(settings.extra_body)
-        # The client reads one JSON reply, never a stream, whatever the config says.
-        self._extra_body.pop("stream", None)
+        # Reserved keys (stream included: the client reads one JSON reply) never go out, even if
+        # the settings dict was changed after validation.
+        self._extra_body = {
+            k: copy.deepcopy(v)
+            for k, v in settings.extra_body.items()
+            if str(k).strip().lower() not in RESERVED_BODY_KEYS
+        }
         loopback = is_loopback_host(url.host)
         if key and url.scheme != "https" and not loopback:
             raise LLMError(
