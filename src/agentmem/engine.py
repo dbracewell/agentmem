@@ -48,6 +48,7 @@ from agentmem.models import (
     IngestError,
     IngestReport,
     MergeRecord,
+    Model,
     ObservationResult,
     QueryType,
     SearchResult,
@@ -87,6 +88,17 @@ def _date_in(query: str) -> datetime | None:
 
 # Never scanned in a directory, besides hidden files and folders.
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__"})
+
+
+class Evidence(Model):
+    """What the store holds that matches a predicate (see ``MemoryEngine.evidence``)."""
+
+    claims: list[ClaimView] = []
+    """Matching current transaction versions of any status."""
+    chunk_ids: list[str] = []
+    """Matching chunks of current documents."""
+    current_ids: list[str] = []
+    """Version ids of ``claims`` that hold: active, and valid now (or at ``as_of``)."""
 
 
 class MemoryEngine:
@@ -521,6 +533,42 @@ class MemoryEngine:
         ]
         result.entries = [self._view(e.claim, e.superseded_by) for e in entries]
         return result
+
+    def evidence(
+        self, matches: Callable[[str], bool], *, as_of: datetime | None = None
+    ) -> Evidence:
+        """Claims (``"subject predicate object"``) and chunk texts for which ``matches`` is true.
+
+        Read only. ``as_of`` decides which matching claims are listed in ``current_ids``.
+        """
+        claims: list[ClaimView] = []
+        current: list[str] = []
+        for claim in self._store.list_current_claims():
+            view = self._view(claim)
+            if not matches(f"{view.subject} {view.predicate} {view.object}"):
+                continue
+            claims.append(view)
+            # As of a past time a superseded claim counts too, like ``query_as_of``.
+            allowed = (
+                (ClaimStatus.ACTIVE,)
+                if as_of is None
+                else (
+                    ClaimStatus.ACTIVE,
+                    ClaimStatus.SUPERSEDED,
+                )
+            )
+            if view.status not in allowed:
+                continue
+            if as_of is None:
+                holds = view.valid_to is None
+            else:
+                holds = view.valid_from <= as_of and (
+                    view.valid_to is None or as_of < view.valid_to
+                )
+            if holds:
+                current.append(view.version_id)
+        chunk_ids = [c.chunk_id for c in self._store.iter_current_chunks() if matches(c.text)]
+        return Evidence(claims=claims, chunk_ids=chunk_ids, current_ids=current)
 
     def _subjects(self, subject: str) -> list[Entity]:
         return self._store.find_entities(subject)
