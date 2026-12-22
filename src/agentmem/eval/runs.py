@@ -12,15 +12,19 @@
 Nothing is read or written through a symbolic link below the run directory.
 """
 
+import errno
 import json
 import os
 import secrets
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import IO, Any
 
 _MODE = 0o644
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_MAX_READ_BYTES = 512 * 1024 * 1024
 
 
 class RunDir:
@@ -111,10 +115,26 @@ def _open_private(path: Path, flags: int) -> IO[str]:
     return os.fdopen(handle, "w", encoding="utf-8")
 
 
+def write_json(path: Path, data: Mapping[str, Any]) -> None:
+    """Atomically write ``data`` to ``path``, never through a symbolic link."""
+    _replace(path, _json_document(data))
+
+
 def _open_read(path: Path) -> IO[str]:
+    """Open a regular file of bounded size, never through a symbolic link."""
     _refuse_symlink(path)
-    handle = os.open(path, os.O_RDONLY | _NOFOLLOW)
-    return os.fdopen(handle, "r", encoding="utf-8", newline="\n")
+    # Not blocking, so that a named pipe is refused below instead of waited for.
+    handle = os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    try:
+        status = os.fstat(handle)
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        if status.st_size > _MAX_READ_BYTES:
+            raise OSError(errno.EFBIG, "file is too large", str(path))
+        return os.fdopen(handle, "r", encoding="utf-8", newline="\n")
+    except BaseException:
+        os.close(handle)
+        raise
 
 
 def _read_lines(path: Path) -> list[str]:
