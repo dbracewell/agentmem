@@ -340,6 +340,10 @@ class QuerySettings(Section):
     fallback_min_claim_score: Fraction = 0.6
     """In ``auto`` mode, passages are added when no claim scores at least this."""
     fallback_max_passages: Annotated[int, Field(ge=1, le=20)] = 5
+    passage_max_chars: PositiveInt = 800
+    """Each source passage shown to the answer model is cut to this length."""
+    context_max_chars: PositiveInt | None = None
+    """Cap on the evidence text of one answer call (ADR-0019); unset means no cap."""
 
 
 class Settings(Section):

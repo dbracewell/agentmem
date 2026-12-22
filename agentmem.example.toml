@@ -110,6 +110,9 @@ source_fallback = "auto" # auto | always | off; command line: --source-fallback
 [query]
 fallback_min_claim_score = 0.6 # auto: add source passages below this best claim score (0..1)
 fallback_max_passages = 5 # at most this many source passages (1..20)
+passage_max_chars = 800 # each source passage shown to the answer model is cut to this length
+# context_max_chars = 12000 # cap on the evidence text of one answer call: claims first, then
+#                            passages in rank order while they fit; unset = no cap
 
 [eval]
 system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks

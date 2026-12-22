@@ -1,8 +1,9 @@
 """Which source passages the answer step sees when claims are not enough (ADR-0012 §2).
 
 Passages are chosen from the chunks closest to the query plus the chunks that back the retrieved
-claims. Only the newest version of each source path counts, and a chunk whose claims the Gardener
-has already superseded is left out, so the fallback cannot bring back a historical value.
+claims. Only the newest version of each source path counts (all of its documents, when several
+share ``metadata["version"]``), and a chunk whose claims the Gardener has already superseded is
+left out, so the fallback cannot bring back a historical value.
 """
 
 from collections.abc import Sequence
@@ -84,7 +85,7 @@ class SourceFallback:
                     scored[chunk.chunk_id] = (chunk, self._chunk_score(query_vec, chunk))
 
         current_docs: list[Document] | None = None
-        newest: dict[str, Document | None] = {}
+        newest: dict[str, set[str]] = {}
         documents: dict[str, Document | None] = {}
         out: list[SourcePassage] = []
         for chunk, score in sorted(scored.values(), key=lambda item: -item[1]):
@@ -100,8 +101,7 @@ class SourceFallback:
                 if current_docs is None:
                     current_docs = self._store.list_current_documents()
                 newest[path] = self._newest(path, current_docs, as_of, known_at)
-            latest = newest[path]
-            if latest is None or latest.doc_id != document.doc_id:
+            if document.doc_id not in newest[path]:
                 continue
             if self._only_superseded(chunk.chunk_id, as_of):
                 continue
@@ -128,11 +128,12 @@ class SourceFallback:
         current_docs: Sequence[Document],
         as_of: datetime | None,
         known_at: datetime | None,
-    ) -> Document | None:
-        """The newest version of a source path at or before ``as_of``.
+    ) -> set[str]:
+        """The ids of the documents of a source path's newest version at or before ``as_of``.
 
         A file has versions under one document path; observations share a source path through
-        their metadata, one document each.
+        their metadata, one document each. A long input is several documents with the same
+        ``metadata["version"]``; without that key the version is the single newest document.
         """
         versions = {d.doc_id: d for d in current_docs if _source_path(d) == path}
         for d in self._store.document_history(path):
@@ -147,8 +148,12 @@ class SourceFallback:
             and (timed or d.tx_to is None)
         ]
         if not kept:
-            return None
-        return max(kept, key=lambda d: (d.mtime, d.tx_from))
+            return set()
+        latest = max(kept, key=lambda d: (d.mtime, d.tx_from))
+        version = latest.metadata.get("version")
+        if version is None:
+            return {latest.doc_id}
+        return {d.doc_id for d in kept if d.metadata.get("version") == version}
 
     def _only_superseded(self, chunk_id: str, as_of: datetime | None) -> bool:
         """True if the chunk backs claims and every one of them is historical."""
