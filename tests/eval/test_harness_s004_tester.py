@@ -40,6 +40,14 @@ LEGACY_SUMMARY_KEYS = {
     "resets",
     "ingests",
     "ingest_seconds",
+    "latency_p50_seconds",
+    "judge_errors",
+    "unjudged",
+    "by_query_type",
+    "by_category",
+    "extraction_failure_rate",
+    "compression_ratio",
+    "usage",
 }
 
 

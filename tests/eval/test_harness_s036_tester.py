@@ -197,6 +197,8 @@ LINE_KEYS = {
     "group",
     "cluster",
     "category",
+    "usage",
+    "judge_error",
 }
 
 
