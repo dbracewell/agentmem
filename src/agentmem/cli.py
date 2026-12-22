@@ -99,6 +99,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="ablation: which models serve which tasks (default: all-small)",
     )
 
+    parser.add_argument(
+        "--source-fallback",
+        choices=["auto", "always", "off"],
+        default=None,
+        help="ablation: show source passages to the answer step when claims are not enough "
+        "(auto, the default), always, or never (off: claims only)",
+    )
+
     commands = parser.add_subparsers(title="commands", metavar="COMMAND")
     init = commands.add_parser("init", help="create the database and a default config file")
     init.set_defaults(run=_init)
@@ -413,10 +421,16 @@ def _query(args: argparse.Namespace) -> int:
         route = f"{result.route} (fell back from {result.query_type})" if result.fell_back else ""
         print(f"query type: {result.query_type}")
         print(f"route: {route or result.route}")
+        score = "none" if result.best_claim_score is None else f"{result.best_claim_score:.3f}"
+        print(f"source_fallback: {str(result.source_fallback).lower()}")
+        print(f"best_claim_score: {score}")
     if result.answer is not None:
         print(f"answer: {_printable(' '.join(result.answer.split()))}")
         if result.cited_claim_ids:
             print(f"cited claims: {', '.join(_printable(c) for c in result.cited_claim_ids)}")
+        if result.cited_passages:
+            paths = dict.fromkeys(p.path for p in result.cited_passages)
+            print(f"cited sources: {', '.join(_printable(p) for p in paths)}")
     if not (result.snippets or result.claims or result.communities):
         print("no results")
         return 0
@@ -493,6 +507,8 @@ def _load(args: argparse.Namespace, config: str | os.PathLike[str] | None = None
         ablation["overwrite_only"] = True
     if args.tiering_mode is not None:
         ablation["tiering_mode"] = args.tiering_mode
+    if args.source_fallback is not None:
+        ablation["source_fallback"] = args.source_fallback
     if ablation:
         overrides["ablation"] = ablation
     try:

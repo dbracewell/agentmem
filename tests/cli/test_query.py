@@ -102,3 +102,70 @@ def test_query_prints_the_provenance_of_a_claim(config, capsys):
     assert main(["--config", config, "query", "where does Alice live"]) == 0
     out = capsys.readouterr().out
     assert "source: observation:" in out
+
+
+def test_query_debug_prints_fallback_fields_without_synthesis(config, capsys):
+    assert main(["--config", config, "query", "Alice", "--debug"]) == 0
+    out = capsys.readouterr().out
+    assert "source_fallback: false" in out
+    assert "best_claim_score: none" in out
+
+
+def test_query_debug_prints_fallback_fields_and_cited_sources_with_synthesis(
+    tmp_path, monkeypatch, capsys
+):
+    from agentmem import cli
+
+    db = tmp_path / "synth.duckdb"
+    cfg = tmp_path / "synth.toml"
+    cfg.write_text(f'db_path = "{db}"\n[embedding]\nprovider = "hashing"\n')
+    extract = ScriptedLLM({"claims": []}, model_id="extract")
+    router = ModelRouter(small={task: extract for task in TaskClass})
+    with MemoryEngine.open(
+        Settings(db_path=str(db), embedding={"provider": "hashing"}),
+        embedder=HashingEmbedder(),
+        router=router,
+    ) as engine:
+        engine.add_observation(
+            "DEFAULT_PORT = 9200",
+            source="repo/serve.py",
+            observed_at=datetime(2025, 7, 8, tzinfo=UTC),
+            metadata={"path": "repo/serve.py"},
+        )
+
+    class CitingLLM:
+        model_id = "synth"
+
+        def complete(self, prompt, *, max_tokens=None):
+            return ""
+
+        def complete_json(self, prompt, schema, *, max_tokens=None):
+            import json
+
+            for line in prompt.split("Source passages")[-1].splitlines():
+                if line.startswith("[") and "9200" in line:
+                    cid = json.loads(line)[0]
+                    return {
+                        "answer": "Port 9200.",
+                        "claim_ids": [],
+                        "answerable": True,
+                        "passage_ids": [cid, cid],
+                    }
+            return {"answer": "unknown", "claim_ids": [], "answerable": False, "passage_ids": []}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        cli,
+        "_open_engine",
+        lambda settings: MemoryEngine.open(
+            settings, embedder=HashingEmbedder(), synthesis_llm=CitingLLM()
+        ),
+    )
+    assert main(["--config", str(cfg), "query", "default port", "--debug"]) == 0
+    out = capsys.readouterr().out
+    assert "source_fallback: true" in out
+    assert "best_claim_score: none" in out
+    assert "answer: Port 9200." in out
+    assert "cited sources: repo/serve.py\n" in out

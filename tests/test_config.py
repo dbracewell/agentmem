@@ -46,6 +46,35 @@ def test_defaults_match_the_architecture():
     assert settings.gardener.interval_seconds == 300
     assert settings.decay.enabled is False
     assert settings.ablation.tiering_mode is TieringMode.ALL_SMALL
+    assert settings.ablation.source_fallback == "auto"
+    assert settings.query.fallback_min_claim_score == 0.6
+    assert settings.query.fallback_max_passages == 5
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ablation": {"source_fallback": "sometimes"}},
+        {"query": {"fallback_min_claim_score": 1.1}},
+        {"query": {"fallback_min_claim_score": -0.1}},
+        {"query": {"fallback_max_passages": 0}},
+        {"query": {"fallback_max_passages": 21}},
+        {"query": {"unknown": 1}},
+    ],
+)
+def test_source_fallback_settings_are_validated(overrides):
+    with pytest.raises(ConfigError):
+        load_settings(env={}, overrides=overrides)
+
+
+def test_source_fallback_settings_load_from_file_and_env(tmp_path):
+    path = write(
+        tmp_path, '[ablation]\nsource_fallback = "off"\n[query]\nfallback_max_passages = 3\n'
+    )
+    settings = load_settings(path, env={"AGENTMEM_QUERY__FALLBACK_MIN_CLAIM_SCORE": "0.4"})
+    assert settings.ablation.source_fallback == "off"
+    assert settings.query.fallback_max_passages == 3
+    assert settings.query.fallback_min_claim_score == 0.4
 
 
 def test_precedence_is_overrides_env_file_defaults(tmp_path):

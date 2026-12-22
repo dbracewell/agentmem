@@ -48,16 +48,19 @@ from agentmem.models import (
     IngestError,
     IngestReport,
     MergeRecord,
+    Model,
     ObservationResult,
     QueryType,
     SearchResult,
     Source,
     SourceKind,
+    SourcePassage,
     Timeline,
 )
+from agentmem.query.fallback import SourceFallback
 from agentmem.query.retrieval import HybridRetriever
 from agentmem.query.router import MAX_QUERY_CHARS, QueryRouter
-from agentmem.query.synthesis import AnswerSynthesizer
+from agentmem.query.synthesis import AnswerSynthesizer, Synthesis
 from agentmem.query.views import build_claim_view
 from agentmem.store.duckdb_store import DuckDBStore
 
@@ -89,6 +92,17 @@ def _date_in(query: str) -> datetime | None:
 _SKIPPED_DIRS = frozenset({"node_modules", "__pycache__"})
 
 
+class Evidence(Model):
+    """What the store holds that matches a predicate (see ``MemoryEngine.evidence``)."""
+
+    claims: list[ClaimView] = []
+    """Matching current transaction versions of any status."""
+    chunk_ids: list[str] = []
+    """Matching chunks of current documents."""
+    current_ids: list[str] = []
+    """Version ids of ``claims`` that hold: active, and valid now (or at ``as_of``)."""
+
+
 class MemoryEngine:
     """Open with ``MemoryEngine.open`` and ``close`` when done (or use as a context manager)."""
 
@@ -115,6 +129,7 @@ class MemoryEngine:
         self._predicates = PredicateRegistry.load()
         self._observer: ClaimExtractionStep | None = None
         self._retriever = HybridRetriever(store, embedder)
+        self._fallback = SourceFallback(store, embedder, settings)
         step: ExtractStep = no_extraction
         if router is None:
             logger.info("no model router: claims are not extracted")
@@ -128,6 +143,7 @@ class MemoryEngine:
                 EntityResolver(store, embedder, settings.resolver, clock=clock),
                 self._predicates,
                 clock=clock,
+                sources=settings.sources,
             )
         self._pipeline = IngestPipeline(
             store, embedder, settings=settings.ingest, clock=clock, extract=step
@@ -397,9 +413,7 @@ class MemoryEngine:
 
         Raise ``ValueError`` for ``k < 1``, a naive time or an unknown ``mode``.
         """
-        result = self._search(query, k, as_of, known_at, mode)
-        self._notify_activity()
-        return result
+        return self._answer(query, k, as_of, known_at, mode, self._synthesizer)
 
     def _search(
         self,
@@ -439,12 +453,98 @@ class MemoryEngine:
         result.query_type = query_type
         result.route = route
         result.fell_back = fell_back
-        if self._synthesizer is not None:
-            synthesis = self._synthesizer.synthesize(query, result)
-            if synthesis is not None:
-                result.answer = synthesis.answer
-                result.cited_claim_ids = synthesis.cited_claim_ids
         return result
+
+    def answer(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        as_of: datetime | None = None,
+        known_at: datetime | None = None,
+        synthesizer: AnswerSynthesizer | None = None,
+    ) -> SearchResult:
+        """Retrieve, then synthesize an answer, with source passages when claims are not enough.
+
+        The two-pass flow of ADR-0012 §1 follows ``settings.ablation.source_fallback``: ``off``
+        shows the model claims and community summaries only (one call); ``always`` adds source
+        passages (one call); ``auto`` asks with claims only, and adds passages (a second call) when
+        there are no claims, the best claim score is below ``query.fallback_min_claim_score``
+        (then the first call is skipped) or the model says it cannot answer. Snippets are never
+        shown: passages replace them. ``synthesizer`` defaults to the engine's own; without any,
+        the result has no answer. Raise ``ValueError`` as ``search`` does.
+        """
+        return self._answer(query, k, as_of, known_at, None, synthesizer or self._synthesizer)
+
+    def _answer(
+        self,
+        query: str,
+        k: int,
+        as_of: datetime | None,
+        known_at: datetime | None,
+        mode: str | None,
+        synthesizer: AnswerSynthesizer | None,
+    ) -> SearchResult:
+        result = self._search(query, k, as_of, known_at, mode)
+        if synthesizer is not None:
+            self._synthesize(query, result, as_of, known_at, synthesizer)
+        self._notify_activity()
+        return result
+
+    def _synthesize(
+        self,
+        query: str,
+        result: SearchResult,
+        as_of: datetime | None,
+        known_at: datetime | None,
+        synthesizer: AnswerSynthesizer,
+    ) -> None:
+        mode = self.settings.ablation.source_fallback
+        # Snippets are current text (they would show a later fact as of a time) and passages
+        # replace them, so the model sees claims and community summaries only. Summaries are
+        # current too, so with ``as_of`` only claims are shown.
+        base = result.model_copy(
+            update={"snippets": [], **({"communities": []} if as_of is not None else {})}
+        )
+        if mode == "off":
+            self._apply(result, synthesizer.synthesize(query, base), [], False)
+            return
+        vector = [float(x) for x in self._embedder.embed([query])[0]]
+        result.best_claim_score = self._fallback.best_claim_score(vector, result.claims)
+        score = result.best_claim_score
+        weak = score is None or score < self.settings.query.fallback_min_claim_score
+        first = None
+        if mode == "auto" and not weak:
+            first = synthesizer.synthesize(query, base)
+            if first is None or first.answerable:
+                self._apply(result, first, [], False)
+                return
+        passages = self._fallback.passages(
+            query, vector, result.claims, as_of=as_of, known_at=known_at
+        )
+        if not passages and first is not None:
+            self._apply(result, first, [], False)  # nothing to add: keep the first answer
+            return
+        second = synthesizer.synthesize(query, base, passages)
+        if second is None and first is not None:
+            self._apply(result, first, [], False)
+            return
+        self._apply(result, second, passages, bool(passages))
+
+    @staticmethod
+    def _apply(
+        result: SearchResult,
+        synthesis: Synthesis | None,
+        passages: list[SourcePassage],
+        used_passages: bool,
+    ) -> None:
+        if synthesis is None:
+            return
+        result.answer = synthesis.answer
+        result.cited_claim_ids = synthesis.cited_claim_ids
+        by_id = {p.chunk_id: p for p in passages}
+        result.cited_passages = [by_id[c] for c in synthesis.cited_chunk_ids if c in by_id]
+        result.source_fallback = used_passages
 
     def _search_temporal(
         self, query: str, k: int, as_of: datetime | None, known_at: datetime | None
@@ -521,6 +621,42 @@ class MemoryEngine:
         ]
         result.entries = [self._view(e.claim, e.superseded_by) for e in entries]
         return result
+
+    def evidence(
+        self, matches: Callable[[str], bool], *, as_of: datetime | None = None
+    ) -> Evidence:
+        """Claims (``"subject predicate object"``) and chunk texts for which ``matches`` is true.
+
+        Read only. ``as_of`` decides which matching claims are listed in ``current_ids``.
+        """
+        claims: list[ClaimView] = []
+        current: list[str] = []
+        for claim in self._store.list_current_claims():
+            view = self._view(claim)
+            if not matches(f"{view.subject} {view.predicate} {view.object}"):
+                continue
+            claims.append(view)
+            # As of a past time a superseded claim counts too, like ``query_as_of``.
+            allowed = (
+                (ClaimStatus.ACTIVE,)
+                if as_of is None
+                else (
+                    ClaimStatus.ACTIVE,
+                    ClaimStatus.SUPERSEDED,
+                )
+            )
+            if view.status not in allowed:
+                continue
+            if as_of is None:
+                holds = view.valid_to is None
+            else:
+                holds = view.valid_from <= as_of and (
+                    view.valid_to is None or as_of < view.valid_to
+                )
+            if holds:
+                current.append(view.version_id)
+        chunk_ids = [c.chunk_id for c in self._store.iter_current_chunks() if matches(c.text)]
+        return Evidence(claims=claims, chunk_ids=chunk_ids, current_ids=current)
 
     def _subjects(self, subject: str) -> list[Entity]:
         return self._store.find_entities(subject)

@@ -58,7 +58,7 @@ def shown(llm):
     prompt = llm.prompts[-1]
     claims_part = prompt.split("Claims (id, statement):\n")[1]
     claims_text, passages_text = claims_part.split("\n\nPassages:\n")
-    passages_text = passages_text.split("\n\nReply with")[0]
+    passages_text = passages_text.split("\n\nReply with")[0].split("\n\nSource passages")[0]
     claims = [json.loads(line) for line in claims_text.splitlines() if line != "(none)"]
     passages = [json.loads(line) for line in passages_text.splitlines() if line != "(none)"]
     return claims, passages
@@ -97,6 +97,25 @@ def test_ingest_then_answer_contains_the_fact(system, llm):
     assert "Paris" in claims[0][1]
 
 
+def test_drift_style_inputs_give_the_model_path_and_project(system, llm):
+    empty = {"claims": []}
+    llm.queue(empty, empty, empty, empty)
+    system.reset()
+    system.ingest(
+        [
+            BenchInput(text="# Lanternfish\n\nA server.\n", at=OLD, source="repo/README.md"),
+            BenchInput(text="DEFAULT_PORT = 8710\n", at=OLD, source="repo/serve.py"),
+            BenchInput(text="DEFAULT_PORT = 9200\n", at=NEW, source="repo/serve.py"),
+            BenchInput(text="Alice lives in Paris.", at=OLD, source="session_1"),
+        ]
+    )
+    prompts = llm.prompts[:4]
+    assert all('Source path: "repo/serve.py"' in p for p in prompts[1:3])
+    assert all('Project: "Lanternfish"' in p for p in prompts[:3])
+    assert "Source path:" not in prompts[3]
+    assert "Project:" not in prompts[3]
+
+
 def test_citations_are_passed_through_and_invented_ids_dropped(system, llm):
     llm.queue(paris())
     system.reset()
@@ -117,6 +136,121 @@ def test_a_synthesis_failure_gives_no_answer(system, llm):
     system.ingest(INPUTS[:1])
     llm.queue("not json")
     assert system.answer("Where does Alice live?") == NO_ANSWER
+
+
+def test_explain_diagnoses_the_last_answer(system, llm):
+    llm.queue(paris())
+    system.reset()
+    system.ingest(INPUTS[:1])
+    llm.queue(reply("Paris"))
+    system.answer("Where does Alice live?")
+    info = system.explain("Paris")
+    assert info["diagnosis"]["stage"] == "found"
+    # The claim matches the question weakly (hashing embedder), so passages were added.
+    assert info["source_fallback"] is True
+    assert isinstance(info["best_claim_score"], float)
+    assert info["cited_paths"] == []
+
+
+def test_explain_without_diagnosis_still_reports_source_fallback(llm, router, hashing_embedder):
+    created = AgentMemSystem(Settings(eval={"diagnose": False}), hashing_embedder, router)
+    llm.queue(paris())
+    created.ingest(INPUTS[:1])
+    llm.queue(reply("Paris"))
+    created.answer("Where does Alice live?")
+    info = created.explain("Paris")
+    assert "diagnosis" not in info
+    assert info["source_fallback"] is True
+    created.close()
+
+
+def test_eval_diagnose_defaults_to_true():
+    assert Settings().eval.diagnose is True
+
+
+def test_harness_with_eval_diagnose_false_omits_diagnosis_and_keeps_source_fallback(
+    tmp_path, llm, router, hashing_embedder
+):
+    settings = Settings(eval={"diagnose": False})
+    created = AgentMemSystem(settings, hashing_embedder, router)
+    try:
+        items = [
+            BenchItem(
+                item_id="i1",
+                inputs=INPUTS[:1],
+                question="Where does Alice live?",
+                gold_answer="Paris",
+                query_type=QueryType.FACTUAL,
+            )
+        ]
+        llm.queue(paris(), "A summary.", reply("Paris"))
+        harness.run_benchmark("fake", items, created, FakeJudge(), settings, tmp_path / "out")
+    finally:
+        created.close()
+
+    (line,) = [
+        json.loads(text)
+        for text in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+    assert line["error"] is None
+    assert "diagnosis" not in line
+    assert line["source_fallback"] is True
+    assert isinstance(line["best_claim_score"], float)
+    assert line["cited_paths"] == []
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert "diagnosis_stages" not in summary
+    assert summary["source_fallback_answers"] == 1
+
+
+def test_explain_tracks_last_as_of_and_clears_on_reset(system, llm):
+    llm.queue(paris(), berlin())
+    system.reset()
+    system.ingest(INPUTS)
+    llm.queue(reply("Paris"))
+    system.answer("Where does Alice live?", BETWEEN)
+
+    assert system.explain("Paris")["diagnosis"]["stage"] == "found"
+    assert system.explain("Berlin")["diagnosis"]["stage"] == "contradiction"
+
+    system.reset()
+    info = system.explain("Paris")
+    assert info["diagnosis"]["stage"] == "not_in_source"
+    assert info["source_fallback"] is False
+    assert info["best_claim_score"] is None
+    assert info["cited_paths"] == []
+
+
+def test_harness_with_agentmem_default_diagnose_writes_summary(
+    tmp_path, llm, router, hashing_embedder
+):
+    settings = Settings()
+    created = AgentMemSystem(settings, hashing_embedder, router)
+    try:
+        items = [
+            BenchItem(
+                item_id="i1",
+                inputs=INPUTS[:1],
+                question="Where does Alice live?",
+                gold_answer="Paris",
+                query_type=QueryType.FACTUAL,
+            )
+        ]
+        llm.queue(paris(), "A summary.", reply("Paris"))
+        harness.run_benchmark("fake", items, created, FakeJudge(), settings, tmp_path / "out")
+    finally:
+        created.close()
+
+    (line,) = [
+        json.loads(text)
+        for text in (tmp_path / "out" / "results" / "fake.jsonl").read_text().splitlines()
+    ]
+    assert line["diagnosis"]["stage"] == "found"
+    assert line["source_fallback"] is True
+    assert isinstance(line["best_claim_score"], float)
+    assert line["cited_paths"] == []
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["diagnosis_stages"] == {"found": 1}
+    assert summary["source_fallback_answers"] == 1
 
 
 def test_adapter_holds_no_prompt_of_its_own():

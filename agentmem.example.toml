@@ -16,6 +16,9 @@ max_observation_chars = 20000
 [[sources]]
 path = "~/notes"
 kind = "markdown"          # markdown | pdf | code | text; omit for every supported type
+# project = "My Project"   # name the extractor sees with each file's path (1-100 characters). Unset:
+#                          # the name in pyproject.toml, package.json, Cargo.toml or the README title,
+#                          # else the source directory's name.
 
 [embedding]
 provider = "fastembed"     # or "hashing"
@@ -96,6 +99,17 @@ archive_below = 0.15
 disable_gardener = false
 overwrite_only = false
 tiering_mode = "all-small" # all-small | tiered | frontier-only
+# source_fallback: when the answer step may read source passages next to claims.
+#   auto   = claims first; passages and a second model call if no claim matches well
+#            (best claim score below [query] fallback_min_claim_score) or the model says it
+#            cannot answer
+#   always = claims and passages, one call
+#   off    = claims only (the claims-only ablation)
+source_fallback = "auto" # auto | always | off; command line: --source-fallback
+
+[query]
+fallback_min_claim_score = 0.6 # auto: add source passages below this best claim score (0..1)
+fallback_max_passages = 5 # at most this many source passages (1..20)
 
 [eval]
 system = "vector_rag" # vector_rag | agentmem; the system `agentmem eval` benchmarks

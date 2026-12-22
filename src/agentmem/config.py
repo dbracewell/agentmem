@@ -115,6 +115,13 @@ class SourceConfig(Section):
     path: UserPath
     kind: SourceKind | None = None
     """Restrict ingestion to one kind of file; ``None`` takes every supported type."""
+    project: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    """Project name given to the extraction prompt (F-19); default: detected from the files."""
+
+    @field_validator("project", mode="before")
+    @classmethod
+    def _strip_project(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _is_a_file_kind(self) -> Self:
@@ -275,6 +282,8 @@ class EvalSettings(Section):
     """Which memory system ``agentmem eval`` benchmarks (F-13)."""
 
     system: Literal["vector_rag", "agentmem"] = "vector_rag"
+    diagnose: bool = True
+    """Report why each item was missed (ADR-0014); a store scan per item, no model call."""
 
 
 class TieringMode(StrEnum):
@@ -287,6 +296,14 @@ class AblationSettings(Section):
     disable_gardener: bool = False
     overwrite_only: bool = False
     tiering_mode: TieringMode = TieringMode.ALL_SMALL
+    source_fallback: Literal["auto", "always", "off"] = "auto"
+    """Whether the answer step also sees source passages (ADR-0012)."""
+
+
+class QuerySettings(Section):
+    fallback_min_claim_score: Fraction = 0.6
+    """In ``auto`` mode, passages are added when no claim scores at least this."""
+    fallback_max_passages: Annotated[int, Field(ge=1, le=20)] = 5
 
 
 class Settings(Section):
@@ -302,6 +319,7 @@ class Settings(Section):
     gardener: GardenerSettings = Field(default_factory=GardenerSettings)
     decay: DecaySettings = Field(default_factory=DecaySettings)
     ablation: AblationSettings = Field(default_factory=AblationSettings)
+    query: QuerySettings = Field(default_factory=QuerySettings)
     eval: EvalSettings = Field(default_factory=EvalSettings)
 
     _config_path: Path | None = PrivateAttr(default=None)

@@ -371,6 +371,17 @@ class Snippet(Model):
     score: float
 
 
+class SourcePassage(Model):
+    """A source chunk shown to the answer step when claims are not enough (ADR-0012)."""
+
+    chunk_id: str
+    path: str
+    at: UtcDatetime | None = None
+    """When the document version was written or observed (``Document.mtime``)."""
+    text: str
+    score: float
+
+
 class CommunitySummary(Model):
     community_id: str
     summary: str
@@ -392,6 +403,11 @@ class SearchResult(Model):
     answer: str | None = None
     """A synthesized answer; ``None`` unless a synthesis model is configured."""
     cited_claim_ids: list[str] = Field(default_factory=list)
+    source_fallback: bool = False
+    """True when the final answer was made with source passages (ADR-0012)."""
+    best_claim_score: float | None = None
+    """Max cosine of the query with the retrieved claim statements; ``None`` without claims."""
+    cited_passages: list[SourcePassage] = Field(default_factory=list)
 
 
 class Timeline(Model):
