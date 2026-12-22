@@ -435,6 +435,24 @@ def git_sha() -> str:
     return _git_sha_in(cwd)
 
 
+def git_dirty() -> bool | None:
+    """Whether the working directory's repository has uncommitted changes; ``None`` if unknown.
+
+    Ignored files do not count. Read on every call.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            # No fsmonitor hook from the repository's own config, and no index refresh.
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"],  # noqa: S607 - git is looked up on PATH
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(done.stdout.strip()) if done.returncode == 0 else None
+
+
 def model_ids(settings: Settings, resolved: Mapping[str, str] | None = None) -> dict[str, str]:
     """Model ids and base URL hosts (never keys) for a manifest.
 

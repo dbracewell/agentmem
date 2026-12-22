@@ -89,8 +89,13 @@ class _BaseSystem:
 
 
 class _WithCallableStats(_BaseSystem):
+    chunks = 0
+
+    def ingest(self, items) -> None:
+        self.chunks += 5
+
     def ingest_stats(self) -> dict[str, int]:
-        return {"extraction_chunks": 5, "extraction_failed": 2}
+        return {"extraction_chunks": self.chunks, "extraction_failed": self.chunks // 5 * 2}
 
 
 class _WithNonCallableStats(_BaseSystem):
@@ -181,6 +186,7 @@ def test_grouped_benchmark_reports_extraction_failed_and_per_item_errors(
             question=f"Q{n}?",
             gold_answer="Paris",
             query_type=QueryType.FACTUAL,
+            group="g",
         )
         for n in (1, 2)
     ]

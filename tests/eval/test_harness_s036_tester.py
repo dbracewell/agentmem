@@ -192,6 +192,11 @@ LINE_KEYS = {
     "exact_match",
     "latency_seconds",
     "error",
+    "index",
+    "item_hash",
+    "group",
+    "cluster",
+    "category",
 }
 
 
