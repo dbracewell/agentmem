@@ -2,9 +2,9 @@
 # Every value shown is the default, except `sources` (empty by default).
 #
 # Trust: an ./agentmem.toml found in the working directory, without being named with --config, may
-# have come with a cloned repository. It must not set api_key_env, and it must not set a non-loopback
-# base_url for a model that has an API key (from this file or the environment). If you trust the
-# file, run `agentmem --config agentmem.toml ...`.
+# have come with a cloned repository. It must not set api_key_env, any non-loopback base_url in a
+# [models.*] table (with or without a key), models.*.extra_body, or embedding.cache_dir. If you
+# trust the file, run `agentmem --config agentmem.toml ...`.
 # A base_url must be http or https, with a host and without credentials.
 #
 # Any key can also be set from the environment, e.g. AGENTMEM_RESOLVER__LEXICAL_THRESHOLD=0.9

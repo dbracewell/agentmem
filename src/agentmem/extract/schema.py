@@ -80,7 +80,7 @@ class ExtractedClaim(_Strict):
 
     The model gives ``quote`` or both offsets. A claim returned by ``ClaimExtractor`` has all
     three. The offsets index the original ``chunk.text``; ``quote`` is the cleaned excerpt of
-    that span (control and format characters removed), so it may differ from
+    that span (control, format, separator and tag characters removed), so it may differ from
     ``chunk.text[start_offset:end_offset]``.
     """
 
