@@ -115,6 +115,13 @@ class SourceConfig(Section):
     path: UserPath
     kind: SourceKind | None = None
     """Restrict ingestion to one kind of file; ``None`` takes every supported type."""
+    project: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    """Project name given to the extraction prompt (F-19); default: detected from the files."""
+
+    @field_validator("project", mode="before")
+    @classmethod
+    def _strip_project(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _is_a_file_kind(self) -> Self:
