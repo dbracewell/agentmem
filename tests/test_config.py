@@ -296,7 +296,8 @@ def test_example_reasoning_overrides_propagate_to_all_default_models(tmp_path):
         .replace("\ntimeout_seconds = 60\n", "\ntimeout_seconds = 180\n")
         .replace("\nmax_tokens = 1024\n", "\nmax_tokens = 4096\n")
     )
-    path = tmp_path / "agentmem.toml"
+    # Not ./agentmem.toml: an implicit file may not set extra_body.
+    path = tmp_path / "named.toml"
     path.write_text(uncommented, encoding="utf-8")
     settings = load_settings(path, env={})
     for table in (
