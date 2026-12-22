@@ -2,8 +2,10 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from agentmem.config import Settings
-from agentmem.eval.baselines.agentmem_adapter import NO_ANSWER, AgentMemSystem
+from agentmem.eval.baselines.agentmem_adapter import AgentMemSystem
 from agentmem.llm.base import LLMError
 from agentmem.llm.fake import ScriptedLLM
 from agentmem.llm.routing import ModelRouter, TaskClass
@@ -92,7 +94,7 @@ def test_as_of_strips_both_snippets_and_communities_before_synthesis(hashing_emb
     assert "Paris" in as_of_prompt
 
 
-def test_answer_with_citations_handles_empty_store_and_llm_error(hashing_embedder, monkeypatch):
+def test_answer_with_citations_on_an_empty_store_and_a_failing_model(hashing_embedder, monkeypatch):
     synth_llm = ScriptedLLM(LLMError("down"))
     system = AgentMemSystem(Settings(), hashing_embedder, _router(synth_llm))
     try:
@@ -101,10 +103,12 @@ def test_answer_with_citations_handles_empty_store_and_llm_error(hashing_embedde
 
         engine = system._open()
         monkeypatch.setattr(engine, "_search", lambda *args, **kwargs: _sample_result())
-        assert system.answer_with_citations("Where does Alice live?") is None
+        with pytest.raises(LLMError):
+            system.answer_with_citations("Where does Alice live?")
         assert len(synth_llm.calls) == 1
 
         synth_llm.queue(LLMError("still down"))
-        assert system.answer("Where does Alice live?") == NO_ANSWER
+        with pytest.raises(LLMError):
+            system.answer("Where does Alice live?")
     finally:
         system.close()

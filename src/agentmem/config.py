@@ -334,6 +334,8 @@ class EvalSettings(Section):
     system: Literal["vector_rag", "agentmem"] = "vector_rag"
     diagnose: bool = True
     """Report why each item was missed (ADR-0014); a store scan per item, no model call."""
+    top_k: Annotated[int, Field(ge=1, le=100)] | None = None
+    """Retrieval depth of every system (ADR-0019); unset keeps each system's own default."""
 
 
 class TieringMode(StrEnum):

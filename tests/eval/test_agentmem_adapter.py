@@ -8,7 +8,7 @@ import pytest
 from agentmem.cli import main
 from agentmem.config import Settings
 from agentmem.eval import harness
-from agentmem.eval.baselines.agentmem_adapter import NO_ANSWER, AgentMemSystem, _pieces
+from agentmem.eval.baselines.agentmem_adapter import NO_ANSWER, AgentMemSystem
 from agentmem.eval.baselines.base import MemorySystem
 from agentmem.eval.types import BenchInput, BenchItem, Verdict
 from agentmem.ingest.pipeline import ExtractionFailed
@@ -130,12 +130,13 @@ def test_citations_are_passed_through_and_invented_ids_dropped(system, llm):
     assert result.cited_claim_ids == [claim_id]
 
 
-def test_a_synthesis_failure_gives_no_answer(system, llm):
+def test_a_synthesis_failure_raises(system, llm):
     llm.queue(paris())
     system.reset()
     system.ingest(INPUTS[:1])
     llm.queue("not json")
-    assert system.answer("Where does Alice live?") == NO_ANSWER
+    with pytest.raises(LLMError, match="synthesis failed"):
+        system.answer("Where does Alice live?")
 
 
 def test_explain_diagnoses_the_last_answer(system, llm):
@@ -329,18 +330,13 @@ def test_ingest_honours_the_disable_gardener_ablation(llm, router, hashing_embed
     disabled.close()
 
 
-def test_long_text_is_split_under_the_observation_limit(router, llm, hashing_embedder):
-    created = AgentMemSystem(Settings(max_observation_chars=50), hashing_embedder, router)
+def test_long_text_is_split_by_the_chunker(router, llm, hashing_embedder):
+    settings = Settings(ingest={"chunk_max_chars": 50, "chunk_overlap_chars": 0})
+    created = AgentMemSystem(settings, hashing_embedder, router)
     llm.queue(*[{"claims": []} for _ in range(10)])
     created.ingest([BenchInput(text="word " * 40, at=OLD)])
     assert len(llm.calls) > 1
     created.close()
-
-
-def test_pieces_cut_at_whitespace():
-    assert _pieces("aaa bbb ccc", 7) == ["aaa bbb", "ccc"]
-    assert _pieces("abcdefghij", 4) == ["abcd", "efgh", "ij"]
-    assert _pieces("  ", 4) == []
 
 
 def test_top_k_must_be_positive(router, hashing_embedder):
@@ -432,7 +428,8 @@ def test_eval_closes_system_and_judge_once_also_when_the_run_raises(
 def test_failed_pieces_are_counted_and_the_rest_ingested(hashing_embedder):
     llm = ScriptedLLM(model_id="scripted-x")
     router = ModelRouter(small={task: llm for task in TaskClass})
-    created = AgentMemSystem(Settings(max_observation_chars=30), hashing_embedder, router)
+    settings = Settings(ingest={"chunk_max_chars": 30, "chunk_overlap_chars": 0})
+    created = AgentMemSystem(settings, hashing_embedder, router)
     llm.queue(LLMError("model down"), berlin(), "A summary.", "A summary.", "A summary.")
     created.ingest([BenchInput(text="Alice lives in Paris.\nAlice lives in Berlin.", at=OLD)])
     assert created.ingest_stats() == {"extraction_chunks": 2, "extraction_failed": 1}
