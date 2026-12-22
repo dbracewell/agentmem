@@ -597,7 +597,7 @@ class MemoryEngine:
     ) -> list[ClaimView]:
         """The claims that were valid at ``t``; with ``known_at``, as believed at that time."""
         return [
-            self._view(c)
+            self._view(c, known_at=known_at)
             for entity in self._subjects(subject)
             for c in self._store.query_as_of(
                 entity.entity_id, t, predicate=self._predicate(predicate), known_at=known_at
@@ -678,8 +678,15 @@ class MemoryEngine:
             and target.valid_from >= claim.valid_from
         )
 
-    def _view(self, claim: Claim, links: Sequence[ClaimLink] | None = None) -> ClaimView:
-        return build_claim_view(self._store, claim, links=links, link_holds=self._link_holds)
+    def _view(
+        self,
+        claim: Claim,
+        links: Sequence[ClaimLink] | None = None,
+        known_at: datetime | None = None,
+    ) -> ClaimView:
+        return build_claim_view(
+            self._store, claim, known_at=known_at, links=links, link_holds=self._link_holds
+        )
 
     def _resolve_contradictions(self, *, single_valued_only: bool = False) -> int:
         """Resolve the keys of the claims written since the last resolution.
